@@ -44,6 +44,7 @@ Spottr uses three Sarvam AI models end-to-end across its voice-first coaching pi
 - **AI Layer:** Sarvam AI (`saaras:v4`, `sarvam-105b`, `bulbul:v4-flash`)
 
 ---
+Here is the copy-pasteable `README.md` content starting from the **Local Setup & Run Instructions** section:
 
 ## Local Setup & Run Instructions
 
@@ -56,3 +57,65 @@ Spottr uses three Sarvam AI models end-to-end across its voice-first coaching pi
 ```bash
 git clone [https://github.com/Sejal-Dubey/Spottr.git](https://github.com/Sejal-Dubey/Spottr.git)
 cd Spottr
+
+```
+
+### 2. Backend Setup (`FastAPI`)
+
+```bash
+cd backend
+python -m venv .venv
+source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+
+```
+
+Create a `.env` file inside `backend/`:
+
+```env
+SARVAM_API_KEY=your_sarvam_api_key_here
+
+```
+
+Start the backend server:
+
+```bash
+uvicorn main:app --reload --port 8001
+
+```
+
+### 3. Frontend Setup (`Vite + React`)
+
+Open a second terminal:
+
+```bash
+cd frontend
+npm install
+
+```
+
+Create a `.env` file inside `frontend/`:
+
+```env
+VITE_API_BASE=[http://127.0.0.1:8001](http://127.0.0.1:8001)
+
+```
+
+Start the frontend dev server:
+
+```bash
+npm run dev
+
+```
+
+Open `http://localhost:5173` in your browser.
+
+---
+
+## API Endpoints
+
+* `GET /api/dashboard` — Fetch current user stats, streak, XP, meals, and active quests
+* `POST /api/log-meal` — Parse voice/text meal via `sarvam-105b`, update macros, generate swap/quest, and optionally synthesize WAV voice reply via `bulbul:v4-flash`
+* `POST /api/voice-log` — Transcribe WAV audio via `saaras:v4` and run the full meal + TTS pipeline
+* `POST /api/complete-quest` — Mark a burn/step quest complete and award XP
+
