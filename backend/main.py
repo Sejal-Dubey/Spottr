@@ -16,6 +16,8 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(dotenv_path=BASE_DIR / ".env", override=False)
 
 app = FastAPI(title="Spottr API — Gamified Multilingual Voice Gym & Calorie Coach")
+from coach_router import coach_router
+app.include_router(coach_router)
 
 app.add_middleware(
     CORSMiddleware,

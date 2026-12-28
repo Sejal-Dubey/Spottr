@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { CoachHub } from "./components/CoachHub";
 
-
-const API_BASE = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8001";
+const RAW_API_BASE = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8001";
+const API_BASE = RAW_API_BASE.replace(/\/+$/, "");
 
 type Language = { code: string; label: string };
 type BurnQuest = {
@@ -362,6 +363,7 @@ export default function App() {
           <div className="ambient-orb orb-3" />
         </div>
         <div className="spottr-page">
+          <CoachHub onStatusMessage={(m) => setCoachMsg(m)} />
           <div className="surface-overlay panel">
             <h2 className="panel-title">{errorMsg ? "Spottr Backend Error" : "Loading Spottr..."}</h2>
             <p className="kpi-sub">Target: <code>{API_BASE}</code></p>
@@ -397,233 +399,146 @@ export default function App() {
         <div className="ambient-orb orb-3" />
       </div>
 
-      <main className="spottr-page grid-12">
-        <header className="topbar surface-overlay col-12">
-          <div className="brand-group">
-            <div className="brand-badge">S</div>
+      <div className="spottr-page">
+        <header className="surface-overlay panel" style={{ marginBottom: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
             <div>
-              <h1 className="brand-title">Spottr</h1>
-              <div className="meta-strip">
-                <span className="pill">
-                  Lv.{profile.level} · {profile.xp}/{profile.next_level_xp} XP
-                  <span className="xp-track"><span className="xp-fill" style={{ width: `${xpPct}%` }} /></span>
-                </span>
-                <span className="pill">Shield {profile.shield_hp}/100</span>
-                <span>{profile.dietary_pref}</span>
-              </div>
+              <h1 className="panel-title">Spottr · Hit the Gym Coach</h1>
+              <p className="kpi-sub">{coachMsg}</p>
             </div>
-          </div>
-
-          <div className="actions-bar">
-            <select
-              className="control"
-              aria-label="Coach language"
-              value={lang}
-              onChange={(e) => setLang(e.target.value)}
-            >
-              {supported_languages.map((l) => (
-                <option key={l.code} value={l.code}>{l.label}</option>
-              ))}
-            </select>
-
-            <button
-              type="button"
-              className={`btn ${recording ? "btn-recording" : "btn-brand"}`}
-              onClick={toggleVoice}
-              disabled={loading}
-            >
-              {recording && <span className="rec-dot" />}
-              {recording ? "Stop WAV" : "Voice Log"}
-            </button>
-
-            <label className="btn">
-              Scan Plate
-              <input type="file" accept="image/*" hidden onChange={handleScanImage} disabled={loading} />
-            </label>
-
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setGlassMode((g) => !g)}
-              aria-pressed={glassMode}
-            >
-              {glassMode ? "Glass: On" : "Solid"}
-            </button>
-
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
-              aria-label="Toggle dark or light theme"
-            >
-              {theme === "light" ? "Dark Mode" : "Light Mode"}
-            </button>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button className="btn" onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}>
+                {theme === "light" ? "Dark" : "Light"}
+              </button>
+              <button className="btn" onClick={() => setGlassMode((g) => !g)}>
+                {glassMode ? "Glass: ON" : "Glass: OFF"}
+              </button>
+              {lastAudio && (
+                <button className="btn" onClick={() => playAudio(lastAudio)}>
+                  Replay Voice
+                </button>
+              )}
+            </div>
           </div>
         </header>
 
-        <section className="surface-raised kpi-card col-4">
-          <div className="kpi-label">Consumed vs Target</div>
-          <div className="kpi-number">
-            {summary.consumed_kcal} <span className="kpi-denom">/ {summary.daily_target_kcal} kcal</span>
-          </div>
-          <div className="bar-track">
-            <div className={`bar-fill ${isSurplus ? "amber" : ""}`} style={{ width: `${kcalPct}%` }} />
-          </div>
-          <div className="kpi-sub">P: {summary.protein_g}g · C: {summary.carbs_g}g · F: {summary.fats_g}g</div>
-        </section>
+        {/* Modular Coach Hub right above the main dashboard grid */}
+        <CoachHub onStatusMessage={(m) => setCoachMsg(m)} />
 
-        <section className="surface-raised kpi-card col-4">
-          <div className="kpi-label">{isSurplus ? "Calorie Surplus" : "Remaining Budget"}</div>
-          <div className="kpi-number" style={{ color: isSurplus ? "var(--sys-amber-text)" : "var(--brand-text)" }}>
-            {isSurplus ? `+${summary.surplus_kcal} kcal` : `${summary.remaining_kcal} kcal`}
-          </div>
-          <div className="kpi-sub">Burned: {summary.burned_kcal} kcal · Net: {summary.net_kcal} kcal</div>
-        </section>
-
-        <section className="surface-raised kpi-card col-4">
-          <div className="kpi-label">Streak & Badges · {profile.streak_days}d</div>
-          <div className="chips-wrap">
-            {profile.badges.map((b) => (
-              <span key={b} className="badge-tag">{b}</span>
-            ))}
-          </div>
-        </section>
-
-        <div className="surface-overlay coach-card col-12" role="status" aria-live="polite">
-          <p className="coach-copy">
-            <strong>Coach:</strong> {coachMsg} {loading && "· Syncing..."}
-          </p>
-          {lastAudio && (
-            <button type="button" className="btn" onClick={() => playAudio(lastAudio)}>
-              Replay Voice
-            </button>
-          )}
-        </div>
-
-        {errorMsg && (
-          <div className="alert-box col-12" role="alert">
-            <span className="alert-icon">!</span>
-            <span>{errorMsg}</span>
-          </div>
-        )}
-
-        <section className="surface-raised panel col-6">
-          <div className="panel-head">
-            <h2 className="panel-title">Burn Quests</h2>
-            <button
-              type="button"
-              className="link-subtle"
-              onClick={() => setShowSwaps((v) => !v)}
-            >
-              {showSwaps ? "Hide Smart Swaps" : `Smart Swaps (${smart_swaps.length})`}
-            </button>
-          </div>
-
-          {burn_quests.map((q) => (
-            <div key={q.id} className="quest-row">
-              <div>
-                <div style={{ fontWeight: 700 }}>{q.exercise}</div>
-                <div className="kpi-sub" style={{ marginTop: 3 }}>
-                  {q.minutes} min · ~{q.estimated_burn_kcal} kcal · +{q.xp_reward} XP · {q.badge}
-                </div>
+        <main className="dashboard-grid">
+          <section className="surface-overlay panel">
+            <h2 className="panel-title">Daily Targets & XP</h2>
+            <p className="kpi-sub">
+              Calories: {summary.consumed_kcal} / {summary.daily_target_kcal} kcal ({kcalPct}%) · Burned: {summary.burned_kcal} kcal
+            </p>
+            <p className="kpi-sub">
+              Level {profile.level} · {profile.xp} / {profile.next_level_xp} XP ({xpPct}%) · Shield {profile.shield_hp} HP
+            </p>
+            <p className="kpi-sub">
+              Macros: P {summary.protein_g}g · C {summary.carbs_g}g · F {summary.fats_g}g
+            </p>
+            {isSurplus && (
+              <div className="alert-box" role="status" style={{ marginTop: 10 }}>
+                Surplus alert: {summary.surplus_kcal} kcal over net target.
               </div>
-              <button
-                type="button"
-                className="btn btn-brand"
-                onClick={() => handleCompleteQuest(q)}
-                disabled={loading}
-              >
-                Complete
+            )}
+          </section>
+
+          <section className="surface-overlay panel">
+            <h2 className="panel-title">Voice & Text Meal Logger</h2>
+            <form onSubmit={handleLogMeal} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <select className="input" value={lang} onChange={(e) => setLang(e.target.value)} style={{ maxWidth: 170 }}>
+                {supported_languages.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {l.label}
+                  </option>
+                ))}
+              </select>
+              <input
+                className="input"
+                style={{ flex: 1, minWidth: 200 }}
+                value={mealText}
+                onChange={(e) => setMealText(e.target.value)}
+                placeholder="e.g. 2 roti, dal, aur bhindi"
+              />
+              <button className="btn btn-brand" type="submit" disabled={loading}>
+                {loading ? "Logging..." : "Log Meal"}
+              </button>
+            </form>
+
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+              <button className="btn" type="button" disabled={loading} onClick={toggleVoice}>
+                {recording ? "Stop & Transcribe" : "Record Voice (Saaras)"}
+              </button>
+              <label className="btn" style={{ cursor: "pointer" }}>
+                Scan Plate
+                <input type="file" accept="image/*" hidden onChange={handleScanImage} />
+              </label>
+              <button className="btn" type="button" onClick={() => setShowSwaps((s) => !s)}>
+                {showSwaps ? "Hide Swaps" : `Smart Swaps (${smart_swaps.length})`}
               </button>
             </div>
-          ))}
 
-          {showSwaps && (
-            <div style={{ marginTop: 16 }}>
-              <div className="panel-head">
-                <h3 className="panel-title" style={{ fontSize: "0.95rem" }}>Smart Swaps</h3>
-                <span className="kpi-sub" style={{ marginTop: 0 }}>Progressive disclosure</span>
-              </div>
-              <div className="swap-grid">
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
+              {QUICK_MEALS.map((qm) => (
+                <button key={qm} className="btn" type="button" onClick={() => setMealText(qm)}>
+                  {qm}
+                </button>
+              ))}
+            </div>
+
+            {showSwaps && (
+              <div style={{ marginTop: 12, display: "grid", gap: 8 }}>
                 {smart_swaps.map((s) => (
-                  <div key={s.meal} className="swap-tile">
-                    <div className="swap-tag">{s.tag}</div>
-                    <div style={{ fontWeight: 700, fontSize: "0.875rem", marginTop: 4 }}>{s.meal}</div>
-                    <div className="kpi-sub" style={{ marginTop: 3 }}>{s.kcal} kcal · {s.protein_g}g protein</div>
+                  <div key={s.meal} className="surface-overlay" style={{ padding: 10, borderRadius: 10 }}>
+                    <strong>{s.meal}</strong> — {s.kcal} kcal · {s.protein_g}g protein ({s.tag})
                   </div>
                 ))}
               </div>
-            </div>
-          )}
-        </section>
+            )}
+          </section>
 
-        <section className="surface-raised panel col-6">
-          <div className="panel-head">
-            <h2 className="panel-title">Meal Log</h2>
-            <span className="kpi-sub" style={{ marginTop: 0 }}>{meals.length} today</span>
-          </div>
-
-          <form onSubmit={handleLogMeal} className="composer">
-            <input
-              className="input-field"
-              value={mealText}
-              onChange={(e) => setMealText(e.target.value)}
-              placeholder="e.g. sham ko 1 samosa aur chai"
-            />
-            <button type="submit" className="btn btn-brand" disabled={loading}>
-              Log
-            </button>
-          </form>
-
-          <div className="chips-wrap" style={{ marginBottom: 14 }}>
-            {QUICK_MEALS.map((sample) => (
-              <button
-                key={sample}
-                type="button"
-                className="link-subtle"
-                onClick={() => setMealText(sample)}
-              >
-                + {sample}
-              </button>
-            ))}
-          </div>
-
-          {meals.length === 0 ? (
-            <p className="kpi-sub">No meals logged today yet. Type, speak, or scan a plate.</p>
-          ) : (
-            meals.map((m) => {
-              const open = !!expandedMealIds[m.id];
-              return (
-                <div key={m.id} className="meal-item">
-                  <div className="meal-top">
-                    <div>
-                      <strong>{m.item}</strong>
-                      <span className="source-tag">{m.source}</span>
-                      <div className="kpi-sub" style={{ marginTop: 4 }}>
-                        <button
-                          type="button"
-                          className="link-subtle"
-                          onClick={() => toggleMealDetails(m.id)}
-                        >
-                          {open ? "Hide macros & tip" : "Macros & coach tip"}
-                        </button>
-                      </div>
+          <section className="surface-overlay panel">
+            <h2 className="panel-title">Burn Quests</h2>
+            <div style={{ display: "grid", gap: 8 }}>
+              {burn_quests.map((q) => (
+                <div key={q.id} className="surface-overlay" style={{ padding: 10, borderRadius: 10, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <div>
+                    <strong>{q.exercise}</strong>
+                    <div className="kpi-sub">
+                      {q.minutes} min · ~{q.estimated_burn_kcal} kcal · +{q.xp_reward} XP
                     </div>
-                    <div style={{ fontWeight: 800, whiteSpace: "nowrap" }}>{m.calories} kcal</div>
                   </div>
+                  <button className="btn btn-brand" disabled={loading} onClick={() => handleCompleteQuest(q)}>
+                    Complete
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
 
-                  {open && (
-                    <div className="disclosure-panel">
-                      <div>P: {m.protein_g}g · C: {m.carbs_g}g · F: {m.fats_g}g</div>
-                      {m.coach_tip && <div style={{ marginTop: 4 }}>Tip: {m.coach_tip}</div>}
-                    </div>
+          <section className="surface-overlay panel">
+            <h2 className="panel-title">Today&apos;s Meals ({meals.length})</h2>
+            <div style={{ display: "grid", gap: 8 }}>
+              {meals.map((m) => (
+                <div key={m.id} className="surface-overlay" style={{ padding: 10, borderRadius: 10 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <strong>{m.item}</strong>
+                    <button className="btn" type="button" onClick={() => toggleMealDetails(m.id)}>
+                      {expandedMealIds[m.id] ? "Less" : `${m.calories} kcal`}
+                    </button>
+                  </div>
+                  {expandedMealIds[m.id] && (
+                    <p className="kpi-sub" style={{ marginTop: 6 }}>
+                      {m.calories} kcal · P {m.protein_g}g · C {m.carbs_g}g · F {m.fats_g}g · {m.coach_tip}
+                    </p>
                   )}
                 </div>
-              );
-            })
-          )}
-        </section>
-      </main>
+              ))}
+            </div>
+          </section>
+        </main>
+      </div>
     </div>
   );
 }
