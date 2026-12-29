@@ -322,15 +322,18 @@ export default function App() {
     audio.play().catch(() => {});
   };
 
-  const loadDashboard = async (notify = false) => {
-    setErrorMsg(null);
-    const res = await fetch(`${API_BASE}/api/dashboard`);
-    if (!res.ok) throw new Error(await readErrorDetail(res));
-    const data: DashboardState = await res.json();
-    setState(data);
-    setLang(data.profile.preferred_lang || "hi-IN");
-    if (notify) pushToast("Dashboard synced with backend.", "success");
-  };
+  const loadDashboard = useCallback(
+    async (notify = false) => {
+      setErrorMsg(null);
+      const res = await fetch(`${API_BASE}/api/dashboard`);
+      if (!res.ok) throw new Error(await readErrorDetail(res));
+      const data: DashboardState = await res.json();
+      setState(data);
+      setLang(data.profile.preferred_lang || "hi-IN");
+      if (notify) pushToast("Dashboard synced with backend.", "success");
+    },
+    [pushToast]
+  );
 
   useEffect(() => {
     loadDashboard().catch((err: unknown) => {
@@ -339,7 +342,7 @@ export default function App() {
       setCoachMsg(msg);
       pushToast(msg, "error");
     });
-  }, [pushToast]);
+  }, [loadDashboard, pushToast]);
 
   const applyResponse = (
     data: {
@@ -723,6 +726,19 @@ export default function App() {
         <button
           className="icon-btn"
           type="button"
+          data-tooltip="How to Use Spottr"
+          title="How to Use Spottr"
+          onClick={() => {
+            setMenuOpen(null);
+            setStage("guide");
+          }}
+        >
+          ?
+        </button>
+
+        <button
+          className="icon-btn"
+          type="button"
           data-tooltip={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
           title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
           onClick={() => {
@@ -780,6 +796,9 @@ export default function App() {
             <div className="menu-dropdown">
               <button className="menu-item" type="button" onClick={() => { setMenuOpen(null); setStage("hub"); }}>
                 Coach Hub
+              </button>
+              <button className="menu-item" type="button" onClick={() => { setMenuOpen(null); setStage("guide"); }}>
+                How to Use
               </button>
               <button className="menu-item" type="button" onClick={() => { setMenuOpen(null); setStage("wizard"); }}>
                 Edit Goals (Wizard)

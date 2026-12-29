@@ -4,7 +4,7 @@ const RAW_BASE = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8001";
 const API_BASE = RAW_BASE.replace(/\/+$/, "");
 const STORAGE_KEY = "spottr_coach_snapshot_v1";
 
-export type CoachStage = "landing" | "auth" | "wizard" | "hub" | "profile";
+export type CoachStage = "landing" | "auth" | "wizard" | "hub" | "profile" | "guide";
 export type ToastTone = "success" | "error" | "info";
 
 export interface CoachNotification {
@@ -526,6 +526,9 @@ export const CoachHub: React.FC<Props> = ({
             <button className="btn btn-lg" type="button" disabled={busy} onClick={() => signIn(true, false)}>
               {busy ? "Loading Demo..." : "1-Click Judge Demo"}
             </button>
+            <button className="btn btn-lg" type="button" onClick={() => onStageChange("guide")}>
+              How to Use
+            </button>
             <label className="btn btn-lg" style={{ cursor: "pointer" }}>
               Restore JSON
               <input type="file" accept="application/json" hidden onChange={importBackup} />
@@ -567,7 +570,98 @@ export const CoachHub: React.FC<Props> = ({
             Create Account &amp; Start
           </button>
           <button className="btn" type="button" disabled={busy} onClick={() => signIn(false, false)}>Log In</button>
+          <button className="btn" type="button" onClick={() => onStageChange("guide")}>How to Use</button>
           <button className="btn" type="button" onClick={() => onStageChange("landing")}>Back</button>
+        </div>
+      </section>
+    );
+  }
+
+  if (stage === "guide") {
+    const steps = [
+      {
+        badge: "Step 1 · Onboarding",
+        title: "Create ID or Launch 1-Click Demo",
+        body: "Sign up with a username & PIN to complete the 3-step Wizard (goal, diet preference, priority nutrients, and kitchen ingredients), or click 1-Click Judge Demo to explore immediately.",
+      },
+      {
+        badge: "Step 2 · Meals Tab",
+        title: "Log Desi Meals by Text, Voice, or Plate Photo",
+        body: "Write any meal freely, tap Voice Log (indigo while idle, amber while recording) in Hindi/Hinglish or 9 Indian languages, or upload a plate photo for macro and micronutrient estimates.",
+      },
+      {
+        badge: "Step 3 · Gym Tab",
+        title: "Log Workouts, Check In & Complete Burn Quests",
+        body: "Log custom sets, record daily steps, or complete one-tap Burn Quests. Flagging an unplanned treat adds a recovery finisher to keep your net target on track.",
+      },
+      {
+        badge: "Step 4 · Unified Score & Rewards",
+        title: "Keep Your Streak, Shield HP & Redeem XP",
+        body: "Logging both meals and workouts activates a 1.2x combo multiplier, protects Shield HP, and builds XP redeemable for protein bar vouchers, shakers, and gym passes.",
+      },
+    ];
+
+    return (
+      <section className="surface-card panel" style={{ maxWidth: 840, margin: "16px auto" }}>
+        <div className="panel-head" style={{ flexWrap: "wrap", gap: 10 }}>
+          <div>
+            <span className="brand-pill">Quickstart Walkthrough</span>
+            <h2 className="panel-title" style={{ marginTop: 6, fontSize: "1.35rem" }}>How to Use Spottr</h2>
+            <p className="kpi-sub">Everything connects across a single 2-tab Gym and Meals loop.</p>
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {profile ? (
+              <button className="btn btn-brand" type="button" onClick={() => onStageChange("hub")}>
+                Back to Hub
+              </button>
+            ) : (
+              <button className="btn btn-brand" type="button" disabled={busy} onClick={() => signIn(true, false)}>
+                {busy ? "Loading Demo..." : "Try 1-Click Demo"}
+              </button>
+            )}
+            <button className="btn" type="button" onClick={() => onStageChange("landing")}>
+              Home
+            </button>
+          </div>
+        </div>
+
+        <div className="duo-strip" style={{ marginTop: 14 }}>
+          {steps.map((s) => (
+            <div key={s.badge} className="subcard">
+              <span className="badge-pill">{s.badge}</span>
+              <strong style={{ display: "block", marginTop: 8 }}>{s.title}</strong>
+              <p className="kpi-sub" style={{ marginTop: 4 }}>{s.body}</p>
+            </div>
+          ))}
+        </div>
+
+        <div className="subcard" style={{ marginTop: 14 }}>
+          <strong>Practical Tips</strong>
+          <div className="kpi-sub" style={{ marginTop: 6, display: "grid", gap: 4 }}>
+            <span>• <strong>Voice Logging:</strong> Speak for at least 1 second (e.g., &ldquo;2 roti aur masoor dal&rdquo;), then tap Stop Voice.</span>
+            <span>• <strong>Custom Pantry:</strong> In Wizard Step 2, start from diet-aware chips or add any custom ingredient and press Enter.</span>
+            <span>• <strong>Backup &amp; Restore:</strong> Open Profile → Export JSON to save a snapshot, or Restore JSON from Home.</span>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", gap: 8, marginTop: 16, flexWrap: "wrap" }}>
+          <button
+            className="btn btn-brand"
+            type="button"
+            onClick={() => {
+              if (profile) {
+                setWizardStep(1);
+                onStageChange("wizard");
+              } else {
+                onStageChange("auth");
+              }
+            }}
+          >
+            {profile ? "Open Goal Wizard" : "Create Account"}
+          </button>
+          <button className="btn" type="button" onClick={() => onStageChange("hub")}>
+            Go to Gym &amp; Meals Hub
+          </button>
         </div>
       </section>
     );
@@ -755,6 +849,7 @@ export const CoachHub: React.FC<Props> = ({
         <div style={{ display: "flex", gap: 8, marginTop: 14, flexWrap: "wrap" }}>
           <button className="btn btn-brand" type="button" onClick={() => { setWizardStep(1); onStageChange("wizard"); }}>Edit Goals</button>
           <button className="btn" type="button" disabled={!profile} onClick={exportBackup}>Export JSON</button>
+          <button className="btn" type="button" onClick={() => onStageChange("guide")}>How to Use</button>
           {profile && (
             <button
               className="btn"
