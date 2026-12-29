@@ -5,6 +5,7 @@ const API_BASE = RAW_BASE.replace(/\/+$/, "");
 const STORAGE_KEY = "spottr_coach_snapshot_v1";
 
 export type CoachStage = "landing" | "auth" | "wizard" | "hub" | "profile";
+export type ToastTone = "success" | "error" | "info";
 
 export interface CoachNotification {
   id: string;
@@ -76,6 +77,7 @@ interface Props {
   consumedKcalToday?: number;
   onStatusMessage?: (msg: string) => void;
   onPlayAudio?: (base64?: string | null) => void;
+  onToast?: (message: string, tone?: ToastTone) => void;
 }
 
 const DEFAULT_NUTRIENTS = [
@@ -129,6 +131,7 @@ export const CoachHub: React.FC<Props> = ({
   consumedKcalToday = 0,
   onStatusMessage,
   onPlayAudio,
+  onToast,
 }) => {
   const [profile, setProfile] = useState<CoachProfile | null>(() => {
     try {
@@ -221,7 +224,6 @@ export const CoachHub: React.FC<Props> = ({
     }).catch(() => {});
   }, []);
 
-  // Keep legacy sub-tab aligned when switching between Gym and Meals in App.tsx (Tasks 2 & 3).
   useEffect(() => {
     setTab(activeHubTab === "gym" ? "workout" : "diet");
   }, [activeHubTab]);
@@ -238,10 +240,16 @@ export const CoachHub: React.FC<Props> = ({
 
   const addCustomIngredient = () => {
     const trimmed = customIngredient.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      onToast?.("Enter an ingredient name first.", "info");
+      return;
+    }
     const exists = selectedIngredients.some((item) => item.toLowerCase() === trimmed.toLowerCase());
     if (!exists) {
       setSelectedIngredients([...selectedIngredients, trimmed]);
+      onToast?.(`Added "${trimmed}" to ingredients.`, "success");
+    } else {
+      onToast?.(`"${trimmed}" is already selected.`, "info");
     }
     setCustomIngredient("");
   };
@@ -262,9 +270,13 @@ export const CoachHub: React.FC<Props> = ({
       saveSnapshot(data.profile);
       setWizardStep(1);
       onStageChange(isNewSignup ? "wizard" : "hub");
-      onStatusMessage?.(`Signed in as @${data.profile.username}`);
+      const msg = `Signed in as @${data.profile.username}`;
+      onStatusMessage?.(msg);
+      onToast?.(msg, "success");
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Unable to sign in");
+      const msg = e instanceof Error ? e.message : "Unable to sign in";
+      setError(msg);
+      onToast?.(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -299,10 +311,14 @@ export const CoachHub: React.FC<Props> = ({
       saveSnapshot(data.profile);
       setTab("workout");
       onStageChange("hub");
+      const msg = `Saved plan & goals for @${data.profile.username}`;
       setNudge("Dynamic workout, diet, and ingredient grocery plan updated.");
-      onStatusMessage?.(`Updated goals for @${data.profile.username}`);
+      onStatusMessage?.(msg);
+      onToast?.(msg, "success");
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Failed to generate plan");
+      const msg = e instanceof Error ? e.message : "Failed to generate plan";
+      setError(msg);
+      onToast?.(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -327,8 +343,11 @@ export const CoachHub: React.FC<Props> = ({
       saveSnapshot(data.profile);
       setNudge(data.nudge);
       onStatusMessage?.(data.nudge);
+      onToast?.(data.nudge || "Daily check-in saved.", "success");
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Check-in failed");
+      const msg = e instanceof Error ? e.message : "Check-in failed";
+      setError(msg);
+      onToast?.(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -356,8 +375,11 @@ export const CoachHub: React.FC<Props> = ({
       saveSnapshot(data.profile);
       setNudge(data.nudge);
       onStatusMessage?.(data.nudge);
+      onToast?.(data.nudge || "Workout logged.", "success");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Workout log failed");
+      const msg = err instanceof Error ? err.message : "Workout log failed";
+      setError(msg);
+      onToast?.(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -386,8 +408,11 @@ export const CoachHub: React.FC<Props> = ({
       setTab("workout");
       setNudge(data.nudge);
       onStatusMessage?.(data.nudge);
+      onToast?.(data.nudge || "Adjusted workout for surplus meal.", "success");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Surplus adjustment failed");
+      const msg = err instanceof Error ? err.message : "Surplus adjustment failed";
+      setError(msg);
+      onToast?.(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -408,8 +433,11 @@ export const CoachHub: React.FC<Props> = ({
       saveSnapshot(data.profile);
       setNudge(data.nudge);
       onStatusMessage?.(data.nudge);
+      onToast?.(data.nudge || "Reward redeemed!", "success");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Redemption failed");
+      const msg = err instanceof Error ? err.message : "Redemption failed";
+      setError(msg);
+      onToast?.(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -429,11 +457,14 @@ export const CoachHub: React.FC<Props> = ({
       if (!res.ok) throw new Error(data.detail || "Voice nudge failed");
       setNudge(data.nudge);
       onStatusMessage?.(data.nudge);
+      onToast?.(data.nudge || "Coach nudge ready.", "info");
       if (data.audio_base64) {
         onPlayAudio?.(data.audio_base64);
       }
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Voice nudge failed");
+      const msg = e instanceof Error ? e.message : "Voice nudge failed";
+      setError(msg);
+      onToast?.(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -448,6 +479,7 @@ export const CoachHub: React.FC<Props> = ({
     a.download = `spottr-${profile.username}-backup.json`;
     a.click();
     URL.revokeObjectURL(url);
+    onToast?.(`Exported backup for @${profile.username}`, "success");
   };
 
   const importBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -465,10 +497,14 @@ export const CoachHub: React.FC<Props> = ({
       if (!res.ok) throw new Error(data.detail || "Restore failed");
       saveSnapshot(data.profile);
       onStageChange("hub");
-      setNudge("Restored profile from JSON backup.");
-      onStatusMessage?.(`Restored @${data.profile.username}`);
+      const msg = `Restored @${data.profile.username} from backup.`;
+      setNudge(msg);
+      onStatusMessage?.(msg);
+      onToast?.(msg, "success");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Invalid backup JSON");
+      const msg = err instanceof Error ? err.message : "Invalid backup JSON";
+      setError(msg);
+      onToast?.(msg, "error");
     } finally {
       e.target.value = "";
     }
@@ -720,14 +756,23 @@ export const CoachHub: React.FC<Props> = ({
           <button className="btn btn-brand" type="button" onClick={() => { setWizardStep(1); onStageChange("wizard"); }}>Edit Goals</button>
           <button className="btn" type="button" disabled={!profile} onClick={exportBackup}>Export JSON</button>
           {profile && (
-            <button className="btn" type="button" onClick={() => { saveSnapshot(null); onStageChange("landing"); }}>Sign Out</button>
+            <button
+              className="btn"
+              type="button"
+              onClick={() => {
+                saveSnapshot(null);
+                onStageChange("landing");
+                onToast?.("Signed out.", "info");
+              }}
+            >
+              Sign Out
+            </button>
           )}
         </div>
       </section>
     );
   }
 
-  // Tasks 2 & 3: App.tsx renders the 2-tab Gym/Meals bento hub directly.
   if (stage === "hub") {
     void mealsCount;
     void proteinLoggedG;

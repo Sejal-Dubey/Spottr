@@ -1,12 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import "./styles/spottr-ui.css";
-import { CoachHub, type CoachProfile, type CoachStage } from "./components/CoachHub";
+import { CoachHub, type CoachProfile, type CoachStage, type ToastTone } from "./components/CoachHub";
 
 const RAW_API_BASE = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8001";
 const API_BASE = RAW_API_BASE.replace(/\/+$/, "");
 
 type ActiveTab = "gym" | "meals";
 type MealsSubTab = "log" | "swaps" | "groceries";
+type ToastItem = {
+  id: string;
+  message: string;
+  tone: ToastTone;
+};
 type Language = { code: string; label: string };
 type BurnQuest = {
   id: string;
@@ -246,6 +251,7 @@ export default function App() {
   const [mealsSubTab, setMealsSubTab] = useState<MealsSubTab>("log");
   const [activeProfile, setActiveProfile] = useState<CoachProfile | null>(null);
   const [menuOpen, setMenuOpen] = useState<"settings" | "profile" | "alerts" | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const [state, setState] = useState<DashboardState | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -281,6 +287,23 @@ export default function App() {
   const pcmChunksRef = useRef<Float32Array[]>([]);
   const sampleRateRef = useRef<number>(48000);
 
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (message: string, tone: ToastTone = "success") => {
+      const clean = message.trim();
+      if (!clean) return;
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev.slice(-3), { id, message: clean, tone }]);
+      window.setTimeout(() => {
+        dismissToast(id);
+      }, 3600);
+    },
+    [dismissToast]
+  );
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
@@ -299,13 +322,14 @@ export default function App() {
     audio.play().catch(() => {});
   };
 
-  const loadDashboard = async () => {
+  const loadDashboard = async (notify = false) => {
     setErrorMsg(null);
     const res = await fetch(`${API_BASE}/api/dashboard`);
     if (!res.ok) throw new Error(await readErrorDetail(res));
     const data: DashboardState = await res.json();
     setState(data);
     setLang(data.profile.preferred_lang || "hi-IN");
+    if (notify) pushToast("Dashboard synced with backend.", "success");
   };
 
   useEffect(() => {
@@ -313,8 +337,9 @@ export default function App() {
       const msg = err instanceof Error ? err.message : "Could not reach backend.";
       setErrorMsg(msg);
       setCoachMsg(msg);
+      pushToast(msg, "error");
     });
-  }, []);
+  }, [pushToast]);
 
   const applyResponse = (
     data: {
@@ -329,7 +354,15 @@ export default function App() {
     setErrorMsg(null);
     const prevXp = state?.profile.xp ?? 0;
     const prefix = data.transcript ? `Heard "${data.transcript}" — ` : "";
-    if (data.coach_message) setCoachMsg(prefix + data.coach_message);
+    const fullMessage = data.coach_message
+      ? prefix + data.coach_message
+      : source === "meal"
+        ? "Meal logged and macros updated."
+        : "Workout logged and XP synced.";
+
+    setCoachMsg(fullMessage);
+    pushToast(fullMessage, "success");
+
     if (data.state) {
       setState(data.state);
       const gained = Math.max(15, data.state.profile.xp - prevXp);
@@ -359,7 +392,10 @@ export default function App() {
   const handleLogMeal = async (e: React.FormEvent, overrideText?: string) => {
     e.preventDefault();
     const textToLog = (overrideText ?? mealText).trim();
-    if (!textToLog) return;
+    if (!textToLog) {
+      pushToast("Enter a meal first before logging.", "info");
+      return;
+    }
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -378,6 +414,7 @@ export default function App() {
       const msg = err instanceof Error ? err.message : "Meal log failed.";
       setErrorMsg(msg);
       setCoachMsg(msg);
+      pushToast(msg, "error");
     } finally {
       setLoading(false);
     }
@@ -417,6 +454,7 @@ export default function App() {
       const msg = err instanceof Error ? err.message : "Workout log failed.";
       setErrorMsg(msg);
       setCoachMsg(msg);
+      pushToast(msg, "error");
     } finally {
       setLoading(false);
     }
@@ -470,7 +508,9 @@ export default function App() {
 
       const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
       if (totalLen < 1600) {
-        setErrorMsg("Recording too short. Speak for at least 1 second.");
+        const msg = "Recording too short. Speak for at least 1 second.";
+        setErrorMsg(msg);
+        pushToast(msg, "error");
         return;
       }
 
@@ -497,6 +537,7 @@ export default function App() {
         const msg = err instanceof Error ? err.message : "Voice log failed.";
         setErrorMsg(msg);
         setCoachMsg(msg);
+        pushToast(msg, "error");
       } finally {
         setLoading(false);
       }
@@ -527,11 +568,13 @@ export default function App() {
       processorRef.current = processor;
       setErrorMsg(null);
       setRecording(true);
+      pushToast("Listening... tap Stop Voice when done.", "info");
     } catch (err: unknown) {
       cleanupAudio();
       const msg = err instanceof Error ? err.message : "Microphone permission denied.";
       setErrorMsg(msg);
       setCoachMsg(msg);
+      pushToast(msg, "error");
     }
   };
 
@@ -564,6 +607,7 @@ export default function App() {
       const msg = err instanceof Error ? err.message : "Plate scan failed.";
       setErrorMsg(msg);
       setCoachMsg(msg);
+      pushToast(msg, "error");
     } finally {
       setLoading(false);
       e.target.value = "";
@@ -590,7 +634,9 @@ export default function App() {
       const data = await res.json();
       if (data.profile) setActiveProfile(data.profile);
       await loadDashboard().catch(() => {});
-      setCoachMsg(data.nudge || `Updated today's workout after ${meta.item}.`);
+      const msg = data.nudge || `Updated today's workout after ${meta.item}.`;
+      setCoachMsg(msg);
+      pushToast(msg, "success");
       setCrossTabNudge({
         targetTab: "gym",
         ctaLabel: "Open Gym Adjustment",
@@ -601,6 +647,7 @@ export default function App() {
       const msg = err instanceof Error ? err.message : "Adjustment failed.";
       setErrorMsg(msg);
       setCoachMsg(msg);
+      pushToast(msg, "error");
     } finally {
       setLoading(false);
     }
@@ -612,6 +659,24 @@ export default function App() {
 
   const initials = (activeProfile?.username || "SP").slice(0, 2).toUpperCase();
   const notifications = activeProfile?.notifications || [];
+
+  const renderToastStack = () => (
+    <div className="toast-stack" aria-live="polite" aria-atomic="false">
+      {toasts.map((t) => (
+        <div key={t.id} className={`toast-card is-${t.tone}`} role="status">
+          <span>{t.message}</span>
+          <button
+            type="button"
+            className="toast-close"
+            aria-label="Dismiss notification"
+            onClick={() => dismissToast(t.id)}
+          >
+            ×
+          </button>
+        </div>
+      ))}
+    </div>
+  );
 
   const renderTopbar = (subtitle: string) => (
     <header className="spottr-topbar surface-card" onClick={(e) => e.stopPropagation()}>
@@ -660,7 +725,11 @@ export default function App() {
           type="button"
           data-tooltip={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
           title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
-          onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+          onClick={() => {
+            const next = theme === "light" ? "dark" : "light";
+            setTheme(next);
+            pushToast(`Switched to ${next} mode.`, "info");
+          }}
         >
           <SunMoonIcon dark={theme === "dark"} />
         </button>
@@ -716,7 +785,15 @@ export default function App() {
                 Edit Goals (Wizard)
               </button>
               {lastAudio && (
-                <button className="menu-item" type="button" onClick={() => { setMenuOpen(null); playAudio(lastAudio); }}>
+                <button
+                  className="menu-item"
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(null);
+                    playAudio(lastAudio);
+                    pushToast("Replaying coach audio.", "info");
+                  }}
+                >
                   Replay Voice
                 </button>
               )}
@@ -773,6 +850,7 @@ export default function App() {
           consumedKcalToday={0}
           onStatusMessage={(m) => setCoachMsg(m)}
           onPlayAudio={(b64) => playAudio(b64)}
+          onToast={pushToast}
         />
         {stage === "hub" && (
           <div className="surface-card panel">
@@ -787,12 +865,19 @@ export default function App() {
             <button
               className="btn btn-brand"
               style={{ marginTop: 14 }}
-              onClick={() => loadDashboard().catch((e) => setErrorMsg(String(e)))}
+              onClick={() =>
+                loadDashboard(true).catch((e) => {
+                  const msg = String(e);
+                  setErrorMsg(msg);
+                  pushToast(msg, "error");
+                })
+              }
             >
               Retry Connection
             </button>
           </div>
         )}
+        {renderToastStack()}
       </div>
     );
   }
@@ -829,6 +914,7 @@ export default function App() {
         consumedKcalToday={summary.consumed_kcal}
         onStatusMessage={(m) => setCoachMsg(m)}
         onPlayAudio={(b64) => playAudio(b64)}
+        onToast={pushToast}
       />
 
       {stage === "hub" && (
@@ -1004,7 +1090,10 @@ export default function App() {
                       <select
                         className="input lang-select"
                         value={lang}
-                        onChange={(e) => setLang(e.target.value)}
+                        onChange={(e) => {
+                          setLang(e.target.value);
+                          pushToast(`Language set to ${e.target.value}.`, "info");
+                        }}
                         aria-label="Language"
                       >
                         {supported_languages.map((l) => (
@@ -1155,7 +1244,11 @@ export default function App() {
                               <input
                                 type="checkbox"
                                 checked={checked}
-                                onChange={() => setCheckedGroceries((prev) => ({ ...prev, [item]: !prev[item] }))}
+                                onChange={() => {
+                                  const nextState = !checked;
+                                  setCheckedGroceries((prev) => ({ ...prev, [item]: nextState }));
+                                  pushToast(`${nextState ? "Checked" : "Unchecked"}: ${item}`, "info");
+                                }}
                               />
                             </label>
                           );
@@ -1237,6 +1330,8 @@ export default function App() {
           </nav>
         </>
       )}
+
+      {renderToastStack()}
     </div>
   );
 }
