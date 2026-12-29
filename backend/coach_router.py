@@ -414,3 +414,41 @@ def restore_snapshot(req: RestoreRequest):
     row = cur.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
     conn.close()
     return {"profile": _serialize_profile(row)}
+
+class NudgeRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=40)
+    language_code: str = "hi-IN"
+
+
+@coach_router.post("/nudge")
+def coach_nudge(req: NudgeRequest):
+    init_coach_db()
+    uname = req.username.strip().lower()
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+    conn.close()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+
+    profile = _serialize_profile(row)
+    remaining_steps = max(0, int(profile["step_target"]) - int(profile["steps_today"]))
+    gym_status = "Gym done" if profile["workout_done_today"] else f"{profile['workout_days']}x/wk gym pending"
+    spoken_text = (
+        f"{profile['streak_days']} day streak, {profile['xp']} XP. "
+        f"{remaining_steps} steps left today. {gym_status}."
+    )
+
+    audio_base64 = None
+    audio_error = None
+    try:
+        from main import synthesize_coach_voice
+        audio_base64, audio_error = synthesize_coach_voice(spoken_text, req.language_code)
+    except Exception as exc:
+        audio_error = f"{type(exc).__name__}: {exc}"
+
+    return {
+        "nudge": spoken_text,
+        "audio_base64": audio_base64,
+        "audio_error": audio_error,
+        "profile": profile,
+    }

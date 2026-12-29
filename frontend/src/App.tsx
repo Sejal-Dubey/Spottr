@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { CoachHub } from "./components/CoachHub";
+import "./styles/spottr-ui.css";
+import { CoachHub, type CoachProfile, type CoachStage } from "./components/CoachHub";
 
 const RAW_API_BASE = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8001";
 const API_BASE = RAW_API_BASE.replace(/\/+$/, "");
@@ -60,6 +61,38 @@ const QUICK_MEALS = [
   "2 roti aur dal",
   "100g paneer tikka + salad",
 ];
+
+function SpottrLogo() {
+  return (
+    <svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+      <rect width="28" height="28" rx="8" fill="#10B981" />
+      <path d="M7 14H21M9 10.5V17.5M19 10.5V17.5" stroke="#FFFFFF" strokeWidth="2.2" strokeLinecap="round" />
+      <circle cx="21.5" cy="7.5" r="2.2" fill="#FDE68A" />
+    </svg>
+  );
+}
+
+function SunMoonIcon({ dark }: { dark: boolean }) {
+  return dark ? (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+    </svg>
+  ) : (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+    </svg>
+  );
+}
+
+function GearIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}
 
 function downsampleTo16k(samples: Float32Array, inputSampleRate: number): Float32Array {
   if (inputSampleRate === 16000) return samples;
@@ -123,6 +156,10 @@ async function readErrorDetail(res: Response): Promise<string> {
 }
 
 export default function App() {
+  const [stage, setStage] = useState<CoachStage>("landing");
+  const [activeProfile, setActiveProfile] = useState<CoachProfile | null>(null);
+  const [menuOpen, setMenuOpen] = useState<"settings" | "profile" | null>(null);
+
   const [state, setState] = useState<DashboardState | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [mealText, setMealText] = useState("");
@@ -133,7 +170,6 @@ export default function App() {
   const [recording, setRecording] = useState(false);
 
   const [theme, setTheme] = useState<"light" | "dark">("light");
-  const [glassMode, setGlassMode] = useState(true);
   const [showSwaps, setShowSwaps] = useState(false);
   const [expandedMealIds, setExpandedMealIds] = useState<Record<number, boolean>>({});
 
@@ -147,17 +183,6 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
-
-  useEffect(() => {
-    const onPointerMove = (e: PointerEvent) => {
-      const nx = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 44;
-      const ny = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 36;
-      document.documentElement.style.setProperty("--orb-x", `${nx.toFixed(1)}px`);
-      document.documentElement.style.setProperty("--orb-y", `${ny.toFixed(1)}px`);
-    };
-    window.addEventListener("pointermove", onPointerMove, { passive: true });
-    return () => window.removeEventListener("pointermove", onPointerMove);
-  }, []);
 
   const playAudio = (b64?: string | null) => {
     if (!b64) return;
@@ -354,21 +379,110 @@ export default function App() {
     setExpandedMealIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const initials = (activeProfile?.username || "SP").slice(0, 2).toUpperCase();
+
+  const renderTopbar = (subtitle: string) => (
+    <header className="spottr-topbar surface-card" onClick={(e) => e.stopPropagation()}>
+      <button className="brand-lockup" type="button" onClick={() => setStage("landing")}>
+        <SpottrLogo />
+        <div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span className="brand-title">Spottr</span>
+            <span className="brand-pill">Hit the Gym</span>
+          </div>
+          <p className="kpi-sub" style={{ marginTop: 0 }}>{subtitle}</p>
+        </div>
+      </button>
+
+      <div className="topbar-actions">
+        <button
+          className="icon-btn"
+          type="button"
+          title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+          onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+        >
+          <SunMoonIcon dark={theme === "dark"} />
+        </button>
+
+        <div className="menu-wrap">
+          <button
+            className="icon-btn"
+            type="button"
+            title="Settings"
+            onClick={() => setMenuOpen((m) => (m === "settings" ? null : "settings"))}
+          >
+            <GearIcon />
+          </button>
+          {menuOpen === "settings" && (
+            <div className="menu-dropdown">
+              <button className="menu-item" type="button" onClick={() => { setMenuOpen(null); setStage("hub"); }}>
+                Coach Hub
+              </button>
+              <button className="menu-item" type="button" onClick={() => { setMenuOpen(null); setStage("wizard"); }}>
+                Edit Goals (Wizard)
+              </button>
+              {lastAudio && (
+                <button className="menu-item" type="button" onClick={() => { setMenuOpen(null); playAudio(lastAudio); }}>
+                  Replay Voice
+                </button>
+              )}
+              <button className="menu-item" type="button" onClick={() => { setMenuOpen(null); setStage("landing"); }}>
+                Landing Page
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="menu-wrap">
+          <button
+            className="avatar-btn"
+            type="button"
+            title="Account & Profile"
+            onClick={() => setMenuOpen((m) => (m === "profile" ? null : "profile"))}
+          >
+            {initials}
+          </button>
+          {menuOpen === "profile" && (
+            <div className="menu-dropdown">
+              <div className="menu-header">
+                <strong>@{activeProfile?.username || "Guest"}</strong>
+                <div className="kpi-sub">
+                  {activeProfile ? `${activeProfile.streak_days}d streak · ${activeProfile.xp} XP` : "Not signed in"}
+                </div>
+              </div>
+              <button className="menu-item" type="button" onClick={() => { setMenuOpen(null); setStage("profile"); }}>
+                Account Details
+              </button>
+              <button className="menu-item" type="button" onClick={() => { setMenuOpen(null); setStage("auth"); }}>
+                Switch Account / PIN
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+
   if (!state) {
     return (
-      <div className={glassMode ? "glass-enabled" : ""}>
-        <div className="ambient-bg" aria-hidden="true">
-          <div className="ambient-orb orb-1" />
-          <div className="ambient-orb orb-2" />
-          <div className="ambient-orb orb-3" />
-        </div>
-        <div className="spottr-page">
-          <CoachHub onStatusMessage={(m) => setCoachMsg(m)} />
-          <div className="surface-overlay panel">
+      <div className="spottr-page" onClick={() => setMenuOpen(null)}>
+        {renderTopbar(coachMsg)}
+        <CoachHub
+          stage={stage}
+          onStageChange={setStage}
+          onProfileChange={setActiveProfile}
+          languageCode={lang}
+          mealsCount={0}
+          proteinLoggedG={0}
+          onStatusMessage={(m) => setCoachMsg(m)}
+          onPlayAudio={(b64) => playAudio(b64)}
+        />
+        {stage === "hub" && (
+          <div className="surface-card panel">
             <h2 className="panel-title">{errorMsg ? "Spottr Backend Error" : "Loading Spottr..."}</h2>
             <p className="kpi-sub">Target: <code>{API_BASE}</code></p>
             {errorMsg && (
-              <div className="alert-box" role="alert">
+              <div className="alert-box" role="alert" style={{ marginTop: 10 }}>
                 <span className="alert-icon">!</span>
                 <span>{errorMsg}</span>
               </div>
@@ -381,7 +495,7 @@ export default function App() {
               Retry Connection
             </button>
           </div>
-        </div>
+        )}
       </div>
     );
   }
@@ -392,49 +506,37 @@ export default function App() {
   const isSurplus = summary.surplus_kcal > 0;
 
   return (
-    <div className={glassMode ? "glass-enabled" : ""}>
-      <div className="ambient-bg" aria-hidden="true">
-        <div className="ambient-orb orb-1" />
-        <div className="ambient-orb orb-2" />
-        <div className="ambient-orb orb-3" />
-      </div>
+    <div className="spottr-page" onClick={() => setMenuOpen(null)}>
+      {renderTopbar(coachMsg)}
 
-      <div className="spottr-page">
-        <header className="surface-overlay panel" style={{ marginBottom: 16 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-            <div>
-              <h1 className="panel-title">Spottr · Hit the Gym Coach</h1>
-              <p className="kpi-sub">{coachMsg}</p>
-            </div>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button className="btn" onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}>
-                {theme === "light" ? "Dark" : "Light"}
-              </button>
-              <button className="btn" onClick={() => setGlassMode((g) => !g)}>
-                {glassMode ? "Glass: ON" : "Glass: OFF"}
-              </button>
-              {lastAudio && (
-                <button className="btn" onClick={() => playAudio(lastAudio)}>
-                  Replay Voice
-                </button>
-              )}
-            </div>
-          </div>
-        </header>
+      <CoachHub
+        stage={stage}
+        onStageChange={setStage}
+        onProfileChange={setActiveProfile}
+        languageCode={lang}
+        mealsCount={meals.length}
+        proteinLoggedG={summary.protein_g}
+        onStatusMessage={(m) => setCoachMsg(m)}
+        onPlayAudio={(b64) => playAudio(b64)}
+      />
 
-        {/* Modular Coach Hub right above the main dashboard grid */}
-        <CoachHub onStatusMessage={(m) => setCoachMsg(m)} />
-
-        <main className="dashboard-grid">
-          <section className="surface-overlay panel">
-            <h2 className="panel-title">Daily Targets & XP</h2>
+      {stage === "hub" && (
+        <main className="focus-grid">
+          <section className="surface-card panel">
+            <h2 className="panel-title">Daily Targets &amp; XP</h2>
             <p className="kpi-sub">
               Calories: {summary.consumed_kcal} / {summary.daily_target_kcal} kcal ({kcalPct}%) · Burned: {summary.burned_kcal} kcal
             </p>
-            <p className="kpi-sub">
+            <div className="duo-meter">
+              <span style={{ width: `${kcalPct}%` }} />
+            </div>
+            <p className="kpi-sub" style={{ marginTop: 10 }}>
               Level {profile.level} · {profile.xp} / {profile.next_level_xp} XP ({xpPct}%) · Shield {profile.shield_hp} HP
             </p>
-            <p className="kpi-sub">
+            <div className="duo-meter">
+              <span style={{ width: `${xpPct}%` }} />
+            </div>
+            <p className="kpi-sub" style={{ marginTop: 10 }}>
               Macros: P {summary.protein_g}g · C {summary.carbs_g}g · F {summary.fats_g}g
             </p>
             {isSurplus && (
@@ -444,9 +546,9 @@ export default function App() {
             )}
           </section>
 
-          <section className="surface-overlay panel">
-            <h2 className="panel-title">Voice & Text Meal Logger</h2>
-            <form onSubmit={handleLogMeal} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <section className="surface-card panel">
+            <h2 className="panel-title">Voice &amp; Text Meal Logger</h2>
+            <form onSubmit={handleLogMeal} style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
               <select className="input" value={lang} onChange={(e) => setLang(e.target.value)} style={{ maxWidth: 170 }}>
                 {supported_languages.map((l) => (
                   <option key={l.code} value={l.code}>
@@ -490,7 +592,7 @@ export default function App() {
             {showSwaps && (
               <div style={{ marginTop: 12, display: "grid", gap: 8 }}>
                 {smart_swaps.map((s) => (
-                  <div key={s.meal} className="surface-overlay" style={{ padding: 10, borderRadius: 10 }}>
+                  <div key={s.meal} className="subcard">
                     <strong>{s.meal}</strong> — {s.kcal} kcal · {s.protein_g}g protein ({s.tag})
                   </div>
                 ))}
@@ -498,11 +600,15 @@ export default function App() {
             )}
           </section>
 
-          <section className="surface-overlay panel">
+          <section className="surface-card panel">
             <h2 className="panel-title">Burn Quests</h2>
-            <div style={{ display: "grid", gap: 8 }}>
+            <div style={{ display: "grid", gap: 8, marginTop: 10 }}>
               {burn_quests.map((q) => (
-                <div key={q.id} className="surface-overlay" style={{ padding: 10, borderRadius: 10, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <div
+                  key={q.id}
+                  className="quest-row"
+                  style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}
+                >
                   <div>
                     <strong>{q.exercise}</strong>
                     <div className="kpi-sub">
@@ -517,11 +623,11 @@ export default function App() {
             </div>
           </section>
 
-          <section className="surface-overlay panel">
+          <section className="surface-card panel">
             <h2 className="panel-title">Today&apos;s Meals ({meals.length})</h2>
-            <div style={{ display: "grid", gap: 8 }}>
+            <div style={{ display: "grid", gap: 8, marginTop: 10 }}>
               {meals.map((m) => (
-                <div key={m.id} className="surface-overlay" style={{ padding: 10, borderRadius: 10 }}>
+                <div key={m.id} className="quest-row">
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <strong>{m.item}</strong>
                     <button className="btn" type="button" onClick={() => toggleMealDetails(m.id)}>
@@ -538,7 +644,7 @@ export default function App() {
             </div>
           </section>
         </main>
-      </div>
+      )}
     </div>
   );
 }
