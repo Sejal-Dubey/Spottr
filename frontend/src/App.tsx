@@ -23,8 +23,21 @@ type MealLog = {
   protein_g: number;
   carbs_g: number;
   fats_g: number;
+  fiber_g?: number;
+  iron_mg?: number;
+  calcium_mg?: number;
+  b12_mcg?: number;
   source: string;
   coach_tip: string;
+};
+type PlateMeta = {
+  item: string;
+  calories: number;
+  protein_g: number;
+  fiber_g: number;
+  iron_mg: number;
+  calcium_mg: number;
+  b12_mcg: number;
 };
 type DashboardState = {
   profile: {
@@ -94,6 +107,15 @@ function GearIcon() {
   );
 }
 
+function BellIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+    </svg>
+  );
+}
+
 function downsampleTo16k(samples: Float32Array, inputSampleRate: number): Float32Array {
   if (inputSampleRate === 16000) return samples;
   const ratio = inputSampleRate / 16000;
@@ -158,7 +180,7 @@ async function readErrorDetail(res: Response): Promise<string> {
 export default function App() {
   const [stage, setStage] = useState<CoachStage>("landing");
   const [activeProfile, setActiveProfile] = useState<CoachProfile | null>(null);
-  const [menuOpen, setMenuOpen] = useState<"settings" | "profile" | null>(null);
+  const [menuOpen, setMenuOpen] = useState<"settings" | "profile" | "alerts" | null>(null);
 
   const [state, setState] = useState<DashboardState | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -168,6 +190,7 @@ export default function App() {
   const [lastAudio, setLastAudio] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [lastPlateMeta, setLastPlateMeta] = useState<PlateMeta | null>(null);
 
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [showSwaps, setShowSwaps] = useState(false);
@@ -364,7 +387,18 @@ export default function App() {
     try {
       const res = await fetch(`${API_BASE}/api/scan-meal`, { method: "POST", body: fd });
       if (!res.ok) throw new Error(await readErrorDetail(res));
-      applyResponse(await res.json());
+      const payload = await res.json();
+      applyResponse(payload);
+      const topMeal = payload?.state?.meals?.[0];
+      setLastPlateMeta({
+        item: topMeal?.item || payload?.meal_name || file.name.replace(/\.[^.]+$/, "") || "Scanned Plate",
+        calories: Number(topMeal?.calories ?? payload?.calories ?? 420),
+        protein_g: Number(topMeal?.protein_g ?? payload?.protein_g ?? 21),
+        fiber_g: Number(topMeal?.fiber_g ?? payload?.fiber_g ?? 5.5),
+        iron_mg: Number(topMeal?.iron_mg ?? payload?.iron_mg ?? 3.0),
+        calcium_mg: Number(topMeal?.calcium_mg ?? payload?.calcium_mg ?? 175),
+        b12_mcg: Number(topMeal?.b12_mcg ?? payload?.b12_mcg ?? 0.5),
+      });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Plate scan failed.";
       setErrorMsg(msg);
@@ -375,15 +409,45 @@ export default function App() {
     }
   };
 
+  const flagPlateAsUnplanned = async (meta: PlateMeta) => {
+    if (!activeProfile) return;
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/coach/unplanned-meal`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: activeProfile.username,
+          meal_name: meta.item,
+          calories: meta.calories,
+          protein_g: meta.protein_g,
+          current_consumed_kcal: state?.summary.consumed_kcal ?? 0,
+        }),
+      });
+      if (!res.ok) throw new Error(await readErrorDetail(res));
+      const data = await res.json();
+      if (data.profile) setActiveProfile(data.profile);
+      setCoachMsg(data.nudge || `Updated today's workout after ${meta.item}.`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Adjustment failed.";
+      setErrorMsg(msg);
+      setCoachMsg(msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const toggleMealDetails = (id: number) => {
     setExpandedMealIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   const initials = (activeProfile?.username || "SP").slice(0, 2).toUpperCase();
+  const notifications = activeProfile?.notifications || [];
 
   const renderTopbar = (subtitle: string) => (
     <header className="spottr-topbar surface-card" onClick={(e) => e.stopPropagation()}>
-      <button className="brand-lockup" type="button" onClick={() => setStage("landing")}>
+      <button className="brand-lockup" type="button" data-tooltip="Spottr Home" onClick={() => setStage("landing")}>
         <SpottrLogo />
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -398,16 +462,50 @@ export default function App() {
         <button
           className="icon-btn"
           type="button"
+          data-tooltip={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
           title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
           onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
         >
           <SunMoonIcon dark={theme === "dark"} />
         </button>
 
+        <div className="menu-wrap notif-wrap">
+          <button
+            className="icon-btn"
+            type="button"
+            data-tooltip="Today's goals & alerts"
+            title="Today's goals & alerts"
+            onClick={() => setMenuOpen((m) => (m === "alerts" ? null : "alerts"))}
+          >
+            <BellIcon />
+            {notifications.length > 0 && <span className="notif-dot" />}
+          </button>
+          {menuOpen === "alerts" && (
+            <div className="menu-dropdown notif-popover">
+              <div className="menu-header">
+                <strong>Today&apos;s Goals &amp; Alerts</strong>
+              </div>
+              {notifications.length === 0 ? (
+                <div className="kpi-sub" style={{ padding: "8px 10px" }}>
+                  Finish onboarding in the Wizard to get daily goal and surplus alerts.
+                </div>
+              ) : (
+                notifications.map((n) => (
+                  <div key={n.id} className="notif-item">
+                    <strong>{n.title}</strong>
+                    <div className="kpi-sub">{n.body}</div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+
         <div className="menu-wrap">
           <button
             className="icon-btn"
             type="button"
+            data-tooltip="Settings"
             title="Settings"
             onClick={() => setMenuOpen((m) => (m === "settings" ? null : "settings"))}
           >
@@ -437,6 +535,7 @@ export default function App() {
           <button
             className="avatar-btn"
             type="button"
+            data-tooltip={activeProfile ? `@${activeProfile.username}` : "Account & Profile"}
             title="Account & Profile"
             onClick={() => setMenuOpen((m) => (m === "profile" ? null : "profile"))}
           >
@@ -474,6 +573,7 @@ export default function App() {
           languageCode={lang}
           mealsCount={0}
           proteinLoggedG={0}
+          consumedKcalToday={0}
           onStatusMessage={(m) => setCoachMsg(m)}
           onPlayAudio={(b64) => playAudio(b64)}
         />
@@ -516,6 +616,7 @@ export default function App() {
         languageCode={lang}
         mealsCount={meals.length}
         proteinLoggedG={summary.protein_g}
+        consumedKcalToday={summary.consumed_kcal}
         onStatusMessage={(m) => setCoachMsg(m)}
         onPlayAudio={(b64) => playAudio(b64)}
       />
@@ -573,13 +674,37 @@ export default function App() {
                 {recording ? "Stop & Transcribe" : "Record Voice (Saaras)"}
               </button>
               <label className="btn" style={{ cursor: "pointer" }}>
-                Scan Plate
+                Take Plate Photo
+                <input type="file" accept="image/*" capture="environment" hidden onChange={handleScanImage} />
+              </label>
+              <label className="btn" style={{ cursor: "pointer" }}>
+                Upload Plate
                 <input type="file" accept="image/*" hidden onChange={handleScanImage} />
               </label>
               <button className="btn" type="button" onClick={() => setShowSwaps((s) => !s)}>
                 {showSwaps ? "Hide Swaps" : `Smart Swaps (${smart_swaps.length})`}
               </button>
             </div>
+
+            {lastPlateMeta && (
+              <div className="subcard" style={{ marginTop: 10 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  <strong>{lastPlateMeta.item} · {lastPlateMeta.calories} kcal</strong>
+                  {activeProfile && (
+                    <button className="btn" type="button" disabled={loading} onClick={() => flagPlateAsUnplanned(lastPlateMeta)}>
+                      Flag Unplanned → Adjust Workout
+                    </button>
+                  )}
+                </div>
+                <div className="micro-grid">
+                  <span className="micro-chip">Protein: {lastPlateMeta.protein_g}g</span>
+                  <span className="micro-chip">Fiber: {lastPlateMeta.fiber_g}g</span>
+                  <span className="micro-chip">Iron: {lastPlateMeta.iron_mg}mg</span>
+                  <span className="micro-chip">Calcium: {lastPlateMeta.calcium_mg}mg</span>
+                  <span className="micro-chip">B12: {lastPlateMeta.b12_mcg}mcg</span>
+                </div>
+              </div>
+            )}
 
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
               {QUICK_MEALS.map((qm) => (

@@ -1,199 +1,522 @@
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
 import json
 import os
 import sqlite3
-from datetime import date
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = os.getenv("SPOTTR_COACH_DB_PATH", str(BASE_DIR / "spottr_coach.db"))
-SARVAM_API_KEY = os.getenv("SARVAM_API_KEY", "").strip()
-SARVAM_CHAT_URL = "https://api.sarvam.ai/v1/chat/completions"
+router = APIRouter(prefix="/api/coach", tags=["coach"])
 
-coach_router = APIRouter(prefix="/api/coach", tags=["coach"])
+DB_PATH = Path(os.getenv("SPOTTR_COACH_DB", Path(__file__).resolve().parent / "spottr_coach.db"))
+
+NUTRIENT_PRESETS: Dict[str, Dict[str, Any]] = {
+    "High Protein": {
+        "ingredients": [
+            "Soya chunks (50g)",
+            "Low-fat paneer (200g)",
+            "Moong dal / Sprouts",
+            "Greek curd / Dahi",
+            "Roasted chana",
+        ],
+        "meal_boost": "Add 40g soya/paneer bhurji + 1 bowl thick dal to hit protein targets without eggs.",
+        "workout_note": "Progressive overload compound sets (3x10-12) to maximize muscle protein synthesis.",
+    },
+    "Iron & B12 (Veg Focus)": {
+        "ingredients": [
+            "Palak / Spinach bunch",
+            "Rajma / Kala chana",
+            "Pumpkin & sesame seeds",
+            "Fortified nutritional yeast / Curd",
+            "Jaggery & dates (small portion)",
+        ],
+        "meal_boost": "Pair palak/rajma with lemon juice (Vitamin C) to boost non-heme iron absorption.",
+        "workout_note": "Moderate-volume strength + 10 min brisk walk to support oxygen transport & stamina.",
+    },
+    "High Fiber & Gut Health": {
+        "ingredients": [
+            "Oats / Dalia",
+            "Bhindi & seasonal sabzi",
+            "Chia / Flax seeds",
+            "Cucumber & carrot salad",
+            "Buttermilk (Chaas)",
+        ],
+        "meal_boost": "Start lunch and dinner with a raw kachumber salad + roasted flax/chia seeds.",
+        "workout_note": "Core stability + 15 min post-meal brisk walk to improve insulin & gut motility.",
+    },
+    "Low Glycemic / Fat Loss": {
+        "ingredients": [
+            "Besan / Suji for chilla",
+            "Tofu / Paneer cubes",
+            "Lauki / Tori / Broccoli",
+            "Almonds & walnuts (10g)",
+            "Green tea / Black coffee",
+        ],
+        "meal_boost": "Swap refined carbs for besan chilla or multigrain roti with double sabzi.",
+        "workout_note": "Circuit training + 20 min incline treadmill walk for steady fat oxidation.",
+    },
+}
+
+REWARD_CATALOG: List[Dict[str, Any]] = [
+    {
+        "id": "protein_bar_150",
+        "title": "₹150 Off Plant Protein Bar Box",
+        "partner": "WholeTruth / YogaBar Demo Perk",
+        "cost_xp": 200,
+        "code": "SPOTTRBAR150",
+        "tag": "Nutrition",
+    },
+    {
+        "id": "shaker_350",
+        "title": "Free Gym Shaker + Electrolytes Pack",
+        "partner": "Spottr Gear Store",
+        "cost_xp": 350,
+        "code": "HYDRATE350",
+        "tag": "Gear",
+    },
+    {
+        "id": "gym_pass_500",
+        "title": "7-Day Partner Gym / Cult Guest Pass",
+        "partner": "Spottr Fitness Network",
+        "cost_xp": 500,
+        "code": "GYMPASS500",
+        "tag": "Access",
+    },
+    {
+        "id": "whey_tub_750",
+        "title": "20% Off Veg Pea & Brown Rice Protein",
+        "partner": "Cosmix / Origin Demo Perk",
+        "cost_xp": 750,
+        "code": "PROVEG20",
+        "tag": "Supplement",
+    },
+]
 
 
-def get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=10.0)
+def _get_conn() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(DB_PATH))
     conn.row_factory = sqlite3.Row
     return conn
 
 
-def _fallback_plan(
+def _has_col(row: sqlite3.Row, col: str) -> bool:
+    return col in row.keys()
+
+
+def init_coach_db() -> None:
+    with _get_conn() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS coach_profiles (
+                username TEXT PRIMARY KEY,
+                pin TEXT NOT NULL,
+                language TEXT NOT NULL DEFAULT 'Hinglish',
+                goal_type TEXT NOT NULL DEFAULT 'Lose Weight & Inches',
+                target_delta TEXT NOT NULL DEFAULT '-3 kg / -1.5 inches in 6 weeks',
+                diet_preference TEXT NOT NULL DEFAULT 'Veg (No Egg)',
+                weight_kg REAL NOT NULL DEFAULT 58.0,
+                daily_calorie_target INTEGER NOT NULL DEFAULT 1700,
+                protein_target_g INTEGER NOT NULL DEFAULT 90,
+                step_target INTEGER NOT NULL DEFAULT 9000,
+                workout_days INTEGER NOT NULL DEFAULT 4,
+                steps_today INTEGER NOT NULL DEFAULT 0,
+                workout_done_today INTEGER NOT NULL DEFAULT 0,
+                checkin_date TEXT NOT NULL DEFAULT '',
+                streak_days INTEGER NOT NULL DEFAULT 3,
+                xp INTEGER NOT NULL DEFAULT 180,
+                plan_json TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                priority_nutrients_json TEXT DEFAULT '["High Protein"]',
+                selected_ingredients_json TEXT DEFAULT '[]',
+                burned_kcal_today INTEGER NOT NULL DEFAULT 0,
+                workout_logs_json TEXT DEFAULT '[]',
+                notifications_json TEXT DEFAULT '[]',
+                redeemed_rewards_json TEXT DEFAULT '[]'
+            )
+            """
+        )
+        existing_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(coach_profiles)").fetchall()
+        }
+        migrations = {
+            "pin": "TEXT NOT NULL DEFAULT ''",
+            "checkin_date": "TEXT NOT NULL DEFAULT ''",
+            "priority_nutrients_json": "TEXT DEFAULT '[\"High Protein\"]'",
+            "selected_ingredients_json": "TEXT DEFAULT '[]'",
+            "burned_kcal_today": "INTEGER NOT NULL DEFAULT 0",
+            "workout_logs_json": "TEXT DEFAULT '[]'",
+            "notifications_json": "TEXT DEFAULT '[]'",
+            "redeemed_rewards_json": "TEXT DEFAULT '[]'",
+        }
+        for col, ddl in migrations.items():
+            if col not in existing_cols:
+                conn.execute(f"ALTER TABLE coach_profiles ADD COLUMN {col} {ddl}")
+        conn.commit()
+
+
+def _hash_pin(pin: str) -> str:
+    return hashlib.sha256(f"spottr::{pin.strip()}".encode("utf-8")).hexdigest()
+
+
+def _pin_matches(stored_pin: str, provided_pin: str) -> bool:
+    cleaned = provided_pin.strip()
+    return stored_pin == _hash_pin(cleaned) or stored_pin == cleaned
+
+
+def _today_str() -> str:
+    return dt.date.today().isoformat()
+
+
+def _safe_json_list(raw: Any, fallback: List[str]) -> List[str]:
+    if not raw:
+        return list(fallback)
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else list(fallback)
+    except Exception:
+        return list(fallback)
+
+
+def _build_dynamic_plan(
     goal_type: str,
     target_delta: str,
     diet_preference: str,
-    daily_calorie_target: int,
-    protein_target_g: int,
+    kcal: int,
+    protein_g: int,
     step_target: int,
     workout_days: int,
+    priority_nutrients: List[str],
+    selected_ingredients: List[str],
 ) -> Dict[str, Any]:
-    diet_l = diet_preference.lower()
-    no_egg = ("no egg" in diet_l) or (diet_l == "veg") or ("vegetarian" in diet_l and "egg" not in diet_l)
+    nutrients = priority_nutrients or ["High Protein"]
+    veg_strict = "no egg" in diet_preference.lower() or "veg" in diet_preference.lower()
 
-    if no_egg:
-        proteins = ["Paneer", "Soya chunks", "Moong dal", "Hung curd", "Roasted chana"]
-        breakfast = "Suji / moong dal chilla + hung curd"
-        dinner = "Paneer or soya bhurji + 1 phulka + cucumber salad"
-    elif "egg" in diet_l and "non" not in diet_l:
-        proteins = ["Whole eggs / egg whites", "Paneer", "Dal", "Curd", "Soya chunks"]
-        breakfast = "Veggie omelette + 2 multigrain rotis"
-        dinner = "Egg bhurji or tofu stir-fry + 1 roti"
-    else:
-        proteins = ["Chicken breast", "Eggs", "Paneer / tofu", "Dal", "Greek curd"]
-        breakfast = "High-protein bowl or eggs + toast"
-        dinner = "Grilled chicken/paneer + veggies + small rice"
+    dynamic_protein = (
+        ["Soya chunks", "Paneer (200g)", "Sprouted moong", "Thick dahi / Curd"]
+        if veg_strict
+        else ["Eggs / Chicken breast", "Paneer (200g)", "Sprouted moong", "Greek curd"]
+    )
+    nutrient_items: List[str] = []
+    meal_notes: List[str] = []
+    workout_notes: List[str] = []
 
-    split = [
-        {"day": "Day 1", "focus": "Upper Push + Core", "exercises": ["Incline DB Press 3x10", "Overhead Press 3x10", "Plank 3x45s"]},
-        {"day": "Day 2", "focus": "Lower Body + Glutes", "exercises": ["Goblet Squat 4x10", "RDL 3x10", "Walking Lunges 2x12/leg"]},
-        {"day": "Day 3", "focus": "Pull + Back Posture", "exercises": ["Lat Pulldown 3x10", "Seated Row 3x10", "Face Pulls 3x15"]},
+    for n in nutrients:
+        preset = NUTRIENT_PRESETS.get(n)
+        if preset:
+            nutrient_items.extend(preset["ingredients"])
+            meal_notes.append(preset["meal_boost"])
+            workout_notes.append(preset["workout_note"])
+
+    if selected_ingredients:
+        nutrient_items = list(dict.fromkeys(selected_ingredients + nutrient_items))
+
+    base_splits = [
+        {
+            "day": "Day 1",
+            "focus": "Upper Body Push + Core",
+            "exercises": [
+                "Incline Push-ups 3x12",
+                "Dumbbell Shoulder Press 3x10",
+                "Tricep Dips 3x12",
+                "Plank Hold 3x45s",
+            ],
+        },
+        {
+            "day": "Day 2",
+            "focus": "Lower Body & Glutes",
+            "exercises": [
+                "Goblet Squats 4x12",
+                "Romanian Deadlifts 3x12",
+                "Reverse Lunges 3x10/leg",
+                "Calf Raises 3x15",
+            ],
+        },
+        {
+            "day": "Day 3",
+            "focus": "Upper Pull & Posture",
+            "exercises": [
+                "Lat Pulldown / Band Rows 4x12",
+                "Single-Arm Dumbbell Row 3x10",
+                "Face Pulls 3x15",
+                "Dead Bug Core 3x12",
+            ],
+        },
+        {
+            "day": "Day 4",
+            "focus": "Full-Body Metabolic Finisher",
+            "exercises": [
+                "Kettlebell Swings 4x15",
+                "Step-Ups 3x12/leg",
+                "Mountain Climbers 3x30s",
+                "20m Brisk Incline Walk",
+            ],
+        },
+        {
+            "day": "Day 5",
+            "focus": "Core, Mobility & Conditioning",
+            "exercises": [
+                "Bicycle Crunches 3x20",
+                "Glute Bridges 3x15",
+                "Farmer Carries 3x40m",
+                "15m Zone-2 Jog/Walk",
+            ],
+        },
     ]
-    if workout_days >= 4:
-        split.append({"day": "Day 4", "focus": "Full Body Conditioning", "exercises": ["Kettlebell Swings 3x15", "Incline Walk 20m", "Dead Bug 3x10/side"]})
-    if workout_days >= 5:
-        split.append({"day": "Day 5", "focus": "Arms, Shoulders & Steps", "exercises": ["Lateral Raises 4x15", "Curl/Tricep Superset 3x12", "Brisk Walk 20m"]})
+    active_split = base_splits[: max(1, min(7, workout_days))]
+    if workout_notes and active_split:
+        active_split[0]["exercises"].append(f"Coach Focus: {workout_notes[0]}")
+
+    pantry_hint = f" featuring {', '.join(selected_ingredients[:3])}" if selected_ingredients else ""
+    nutrient_hint = f" · Nutrients: {', '.join(nutrients)}"
 
     return {
-        "summary": f"{goal_type} ({target_delta}) · {daily_calorie_target} kcal · {protein_target_g}g protein · {step_target:,} steps/day",
-        "workout_split": split,
+        "summary": f"{goal_type} ({target_delta}) · {kcal} kcal · {protein_g}g protein · {step_target:,} steps/day{nutrient_hint}",
+        "priority_nutrients": nutrients,
+        "selected_ingredients": selected_ingredients,
+        "workout_split": active_split,
         "diet_blueprint": {
-            "breakfast": breakfast,
-            "lunch": "2 phulka roti + dal/rajma + sabzi + salad",
-            "snack": "Roasted chana or chaas + fruit",
-            "dinner": dinner,
+            "breakfast": f"2 Besan/Suji chilla stuffed with paneer + mint chutney{pantry_hint}",
+            "lunch": "2 multigrain roti + 1 bowl dal/rajma + seasonal sabzi + kachumber salad",
+            "snack": "Roasted makhana or chana + buttermilk (chaas) / green tea",
+            "dinner": f"100g grilled paneer/soya bhurji stir-fry + sautéed veggies ({meal_notes[0] if meal_notes else 'light carbs'})",
         },
         "grocery_list": {
-            "Protein": proteins,
-            "Grains": ["Whole wheat atta", "Rolled oats", "Poha", "Aged/brown rice"],
-            "Produce": ["Palak", "Bhindi", "Tomatoes", "Cucumbers", "Lemons"],
-            "Pantry": ["Oil spray", "Jeera", "Garam masala", "Curd"],
+            "Priority Nutrient Picks": list(dict.fromkeys(nutrient_items))[:8],
+            "Daily Proteins": dynamic_protein,
+            "Fresh Produce & Staples": [
+                "Multigrain atta",
+                "Tomatoes, onions, cucumber, lemon",
+                "Jeera, haldi, ginger-garlic",
+            ],
         },
     }
 
 
-def init_coach_db() -> None:
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS coach_profiles (
-            username TEXT PRIMARY KEY,
-            pin TEXT NOT NULL,
-            language TEXT DEFAULT 'Hinglish',
-            goal_type TEXT DEFAULT 'Lose Weight & Inches',
-            target_delta TEXT DEFAULT '-3 kg / -1.5 inches in 6 weeks',
-            diet_preference TEXT DEFAULT 'Veg (No Egg)',
-            weight_kg REAL DEFAULT 58.0,
-            daily_calorie_target INTEGER DEFAULT 1700,
-            protein_target_g INTEGER DEFAULT 90,
-            step_target INTEGER DEFAULT 9000,
-            workout_days INTEGER DEFAULT 4,
-            steps_today INTEGER DEFAULT 0,
-            workout_done_today INTEGER DEFAULT 0,
-            checkin_date TEXT DEFAULT '',
-            streak_days INTEGER DEFAULT 3,
-            xp INTEGER DEFAULT 180,
-            plan_json TEXT DEFAULT '{}',
-            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-    today_str = date.today().isoformat()
-    demo_plan = json.dumps(
-        _fallback_plan("Lose Weight & Inches", "-3 kg / -1.5 inches in 6 weeks", "Veg (No Egg)", 1700, 90, 9000, 4)
-    )
-    cur.execute("""
-        INSERT OR IGNORE INTO coach_profiles (
-            username, pin, language, goal_type, target_delta, diet_preference,
-            weight_kg, daily_calorie_target, protein_target_g, step_target,
-            workout_days, steps_today, workout_done_today, checkin_date,
-            streak_days, xp, plan_json
-        ) VALUES (?, '1234', 'Hinglish', 'Lose Weight & Inches', '-3 kg / -1.5 inches in 6 weeks',
-                  'Veg (No Egg)', 58.0, 1700, 90, 9000, 4, 4200, 0, ?, 3, 180, ?)
-    """, ("demo_athlete", today_str, demo_plan))
-    conn.commit()
-    conn.close()
-
-
-init_coach_db()
-
-
-def _serialize_profile(row: sqlite3.Row) -> Dict[str, Any]:
-    data = dict(row)
-    data.pop("pin", None)
-    today_str = date.today().isoformat()
-    if data.get("checkin_date") != today_str:
-        data["steps_today"] = 0
-        data["workout_done_today"] = 0
-        data["checkin_date"] = today_str
-    raw_plan = data.pop("plan_json", "{}") or "{}"
+def _row_to_profile(row: sqlite3.Row) -> Dict[str, Any]:
+    plan_raw = row["plan_json"] if _has_col(row, "plan_json") else "{}"
     try:
-        parsed_plan = json.loads(raw_plan)
-        if not isinstance(parsed_plan, dict):
-            parsed_plan = {}
+        plan = json.loads(plan_raw) if plan_raw else {}
     except Exception:
-        parsed_plan = {}
-    if not parsed_plan.get("workout_split"):
-        parsed_plan = _fallback_plan(
-            data["goal_type"],
-            data["target_delta"],
-            data["diet_preference"],
-            data["daily_calorie_target"],
-            data["protein_target_g"],
-            data["step_target"],
-            data["workout_days"],
-        )
-    data["plan"] = parsed_plan
-    return data
+        plan = {}
+
+    checkin_date = row["checkin_date"] if _has_col(row, "checkin_date") else ""
+    return {
+        "username": row["username"],
+        "language": row["language"],
+        "goal_type": row["goal_type"],
+        "target_delta": row["target_delta"],
+        "diet_preference": row["diet_preference"],
+        "weight_kg": row["weight_kg"],
+        "daily_calorie_target": row["daily_calorie_target"],
+        "protein_target_g": row["protein_target_g"],
+        "step_target": row["step_target"],
+        "workout_days": row["workout_days"],
+        "steps_today": row["steps_today"],
+        "workout_done_today": row["workout_done_today"],
+        "burned_kcal_today": row["burned_kcal_today"] if _has_col(row, "burned_kcal_today") else 0,
+        "streak_days": row["streak_days"],
+        "xp": row["xp"],
+        "checkin_date": checkin_date,
+        "priority_nutrients": _safe_json_list(
+            row["priority_nutrients_json"] if _has_col(row, "priority_nutrients_json") else None,
+            ["High Protein"],
+        ),
+        "selected_ingredients": _safe_json_list(
+            row["selected_ingredients_json"] if _has_col(row, "selected_ingredients_json") else None,
+            [],
+        ),
+        "workout_logs": _safe_json_list(
+            row["workout_logs_json"] if _has_col(row, "workout_logs_json") else None,
+            [],
+        ),
+        "notifications": _safe_json_list(
+            row["notifications_json"] if _has_col(row, "notifications_json") else None,
+            [],
+        ),
+        "redeemed_rewards": _safe_json_list(
+            row["redeemed_rewards_json"] if _has_col(row, "redeemed_rewards_json") else None,
+            [],
+        ),
+        "reward_catalog": REWARD_CATALOG,
+        "nutrient_options": list(NUTRIENT_PRESETS.keys()),
+        "plan": plan,
+    }
+
+
+def _seed_demo_if_missing(conn: sqlite3.Connection) -> None:
+    row = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", ("demo_athlete",)).fetchone()
+    if row:
+        return
+    nutrients = ["High Protein", "Iron & B12 (Veg Focus)"]
+    plan = _build_dynamic_plan(
+        "Lose Weight & Inches",
+        "-3 kg / -1.5 inches in 6 weeks",
+        "Veg (No Egg)",
+        1700,
+        90,
+        9000,
+        4,
+        nutrients,
+        ["Paneer (200g)", "Soya chunks", "Palak"],
+    )
+    notifs = [
+        {
+            "id": "welcome_goal",
+            "title": "Today's Goal Ready",
+            "body": "Hit 90g protein, 9,000 steps, and Day 1 Upper Push.",
+            "type": "goal",
+        }
+    ]
+    conn.execute(
+        """
+        INSERT INTO coach_profiles (
+            username, pin, language, goal_type, target_delta, diet_preference,
+            weight_kg, daily_calorie_target, protein_target_g, step_target, workout_days,
+            steps_today, workout_done_today, burned_kcal_today, streak_days, xp,
+            checkin_date, plan_json, priority_nutrients_json, selected_ingredients_json,
+            notifications_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "demo_athlete",
+            _hash_pin("1234"),
+            "Hinglish",
+            "Lose Weight & Inches",
+            "-3 kg / -1.5 inches in 6 weeks",
+            "Veg (No Egg)",
+            58.0,
+            1700,
+            90,
+            9000,
+            4,
+            5400,
+            0,
+            0,
+            5,
+            380,
+            "",
+            json.dumps(plan),
+            json.dumps(nutrients),
+            json.dumps(["Paneer (200g)", "Soya chunks", "Palak"]),
+            json.dumps(notifs),
+            dt.datetime.utcnow().isoformat(),
+        ),
+    )
+    conn.commit()
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(..., min_length=1, max_length=40)
+    username: str = Field(..., min_length=2, max_length=40)
     pin: str = Field(default="1234", min_length=4, max_length=12)
 
 
 class PlanRequest(BaseModel):
-    username: str = Field(..., min_length=1, max_length=40)
-    pin: str = Field(default="1234", min_length=4, max_length=12)
+    username: str
+    pin: str = "1234"
     language: str = "Hinglish"
     goal_type: str = "Lose Weight & Inches"
     target_delta: str = "-3 kg / -1.5 inches in 6 weeks"
     diet_preference: str = "Veg (No Egg)"
-    weight_kg: float = Field(default=58.0, ge=30, le=250)
-    daily_calorie_target: int = Field(default=1700, ge=900, le=5000)
-    protein_target_g: int = Field(default=90, ge=20, le=350)
-    step_target: int = Field(default=9000, ge=1000, le=40000)
-    workout_days: int = Field(default=4, ge=1, le=7)
+    weight_kg: float = 58.0
+    daily_calorie_target: int = 1700
+    protein_target_g: int = 90
+    step_target: int = 9000
+    workout_days: int = 4
+    priority_nutrients: List[str] = Field(default_factory=lambda: ["High Protein"])
+    selected_ingredients: List[str] = Field(default_factory=list)
 
 
 class CheckinRequest(BaseModel):
-    username: str = Field(..., min_length=1, max_length=40)
-    steps_completed: int = Field(..., ge=0, le=100000)
+    username: str
+    steps_completed: int = 0
     workout_done: bool = False
+
+
+class WorkoutLogRequest(BaseModel):
+    username: str
+    exercise: str
+    duration_min: int = 30
+    calories_burned: int = 180
+    notes: str = ""
+
+
+class UnplannedMealRequest(BaseModel):
+    username: str
+    meal_name: str
+    calories: int
+    protein_g: float = 0.0
+    current_consumed_kcal: int = 0
+
+
+class RedeemRequest(BaseModel):
+    username: str
+    reward_id: str
+
+
+class NudgeRequest(BaseModel):
+    username: str
+    language_code: str = "hi-IN"
 
 
 class RestoreRequest(BaseModel):
     profile: Dict[str, Any]
 
 
-def _extract_json(text: str) -> Optional[Dict[str, Any]]:
-    cleaned = text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        return None
-    try:
-        obj = json.loads(cleaned[start : end + 1])
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
+@router.post("/login")
+def login_coach(req: LoginRequest) -> Dict[str, Any]:
+    init_coach_db()
+    uname = req.username.strip().lower()
+    with _get_conn() as conn:
+        _seed_demo_if_missing(conn)
+        row = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        if row:
+            if not _pin_matches(row["pin"], req.pin):
+                raise HTTPException(status_code=401, detail="Invalid PIN for this username.")
+            return {"status": "ok", "is_new": False, "profile": _row_to_profile(row)}
+
+        plan = _build_dynamic_plan(
+            "Lose Weight & Inches",
+            "-3 kg / -1.5 inches in 6 weeks",
+            "Veg (No Egg)",
+            1700,
+            90,
+            9000,
+            4,
+            ["High Protein"],
+            [],
+        )
+        notifs = [
+            {
+                "id": "onboard_tip",
+                "title": "Complete Your 3-Step Setup",
+                "body": "Pick your priority nutrients & gym split to unlock daily goal alerts.",
+                "type": "goal",
+            }
+        ]
+        conn.execute(
+            """
+            INSERT INTO coach_profiles (
+                username, pin, plan_json, notifications_json, updated_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (uname, _hash_pin(req.pin), json.dumps(plan), json.dumps(notifs), dt.datetime.utcnow().isoformat()),
+        )
+        conn.commit()
+        created = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        return {"status": "ok", "is_new": True, "profile": _row_to_profile(created)}
 
 
-async def _generate_plan(req: PlanRequest) -> Dict[str, Any]:
-    fallback = _fallback_plan(
+@router.post("/plan")
+def save_plan(req: PlanRequest) -> Dict[str, Any]:
+    init_coach_db()
+    uname = req.username.strip().lower()
+    plan = _build_dynamic_plan(
         req.goal_type,
         req.target_delta,
         req.diet_preference,
@@ -201,254 +524,376 @@ async def _generate_plan(req: PlanRequest) -> Dict[str, Any]:
         req.protein_target_g,
         req.step_target,
         req.workout_days,
+        req.priority_nutrients,
+        req.selected_ingredients,
     )
-    if not SARVAM_API_KEY:
-        return fallback
-
-    prompt = (
-        "Return STRICT JSON only with keys: summary (string), workout_split (list of {day, focus, exercises[]}), "
-        "diet_blueprint ({breakfast, lunch, snack, dinner}), grocery_list ({Protein[], Grains[], Produce[], Pantry[]}). "
-        f"Profile: lang={req.language}, goal={req.goal_type}, target={req.target_delta}, diet={req.diet_preference}, "
-        f"weight_kg={req.weight_kg}, kcal={req.daily_calorie_target}, protein_g={req.protein_target_g}, "
-        f"steps={req.step_target}, gym_days={req.workout_days}. Strictly honor diet preference."
-    )
-    try:
-        async with httpx.AsyncClient(timeout=18.0) as client:
-            resp = await client.post(
-                SARVAM_CHAT_URL,
-                headers={"Authorization": f"Bearer {SARVAM_API_KEY}", "Content-Type": "application/json"},
-                json={
-                    "model": "sarvam-105b",
-                    "messages": [
-                        {"role": "system", "content": "Output valid JSON only. No prose."},
-                        {"role": "user", "content": prompt},
-                    ],
-                    "temperature": 0.2,
-                },
+    first_focus = plan["workout_split"][0]["focus"] if plan["workout_split"] else "Full Body"
+    notifs = [
+        {
+            "id": f"goal_{_today_str()}",
+            "title": "Today's Workout & Meal Goals",
+            "body": (
+                f"Target {req.daily_calorie_target} kcal · {req.protein_target_g}g protein "
+                f"({', '.join(req.priority_nutrients)}) · Today's Split: {first_focus}."
+            ),
+            "type": "goal",
+        }
+    ]
+    with _get_conn() as conn:
+        row = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        if not row:
+            conn.execute(
+                """
+                INSERT INTO coach_profiles (
+                    username, pin, language, goal_type, target_delta, diet_preference,
+                    weight_kg, daily_calorie_target, protein_target_g, step_target, workout_days,
+                    plan_json, priority_nutrients_json, selected_ingredients_json,
+                    notifications_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    uname,
+                    _hash_pin(req.pin),
+                    req.language,
+                    req.goal_type,
+                    req.target_delta,
+                    req.diet_preference,
+                    req.weight_kg,
+                    req.daily_calorie_target,
+                    req.protein_target_g,
+                    req.step_target,
+                    req.workout_days,
+                    json.dumps(plan),
+                    json.dumps(req.priority_nutrients),
+                    json.dumps(req.selected_ingredients),
+                    json.dumps(notifs),
+                    dt.datetime.utcnow().isoformat(),
+                ),
             )
-            resp.raise_for_status()
-            content = resp.json()["choices"][0]["message"].get("content") or ""
-            parsed = _extract_json(content)
-            if parsed and isinstance(parsed.get("workout_split"), list) and isinstance(parsed.get("grocery_list"), dict):
-                return parsed
-    except Exception as exc:
-        print(f"[COACH PLAN FALLBACK] {type(exc).__name__}: {exc}")
-    return fallback
-
-
-@coach_router.post("/login")
-def login(req: LoginRequest):
-    init_coach_db()
-    uname = req.username.strip().lower()
-    conn = get_conn()
-    cur = conn.cursor()
-    row = cur.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
-    if row is None:
-        plan = _fallback_plan("Lose Weight & Inches", "-3 kg / -1.5 inches in 6 weeks", "Veg (No Egg)", 1700, 90, 9000, 4)
-        cur.execute("""
-            INSERT INTO coach_profiles (username, pin, checkin_date, plan_json)
-            VALUES (?, ?, ?, ?)
-        """, (uname, req.pin, date.today().isoformat(), json.dumps(plan)))
+        else:
+            conn.execute(
+                """
+                UPDATE coach_profiles
+                SET language = ?, goal_type = ?, target_delta = ?, diet_preference = ?,
+                    weight_kg = ?, daily_calorie_target = ?, protein_target_g = ?,
+                    step_target = ?, workout_days = ?, plan_json = ?,
+                    priority_nutrients_json = ?, selected_ingredients_json = ?,
+                    notifications_json = ?, updated_at = ?
+                WHERE username = ?
+                """,
+                (
+                    req.language,
+                    req.goal_type,
+                    req.target_delta,
+                    req.diet_preference,
+                    req.weight_kg,
+                    req.daily_calorie_target,
+                    req.protein_target_g,
+                    req.step_target,
+                    req.workout_days,
+                    json.dumps(plan),
+                    json.dumps(req.priority_nutrients),
+                    json.dumps(req.selected_ingredients),
+                    json.dumps(notifs),
+                    dt.datetime.utcnow().isoformat(),
+                    uname,
+                ),
+            )
         conn.commit()
-        row = cur.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
-    elif row["pin"] != req.pin:
-        conn.close()
-        raise HTTPException(status_code=401, detail="Invalid PIN for this athlete profile.")
-    conn.close()
-    return {"profile": _serialize_profile(row)}
+        updated = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        return {"status": "ok", "profile": _row_to_profile(updated)}
 
 
-@coach_router.post("/plan")
-async def create_or_update_plan(req: PlanRequest):
+@router.post("/checkin")
+def daily_checkin(req: CheckinRequest) -> Dict[str, Any]:
     init_coach_db()
     uname = req.username.strip().lower()
-    plan = await _generate_plan(req)
-    conn = get_conn()
-    cur = conn.cursor()
-    existing = cur.execute("SELECT pin, streak_days, xp, steps_today, workout_done_today, checkin_date FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
-    pin = existing["pin"] if existing else req.pin
-    streak = existing["streak_days"] if existing else 1
-    xp = existing["xp"] if existing else 100
-    today_str = date.today().isoformat()
-    steps_today = existing["steps_today"] if existing and existing["checkin_date"] == today_str else 0
-    workout_done = existing["workout_done_today"] if existing and existing["checkin_date"] == today_str else 0
+    with _get_conn() as conn:
+        row = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Profile not found.")
 
-    cur.execute("""
-        INSERT INTO coach_profiles (
-            username, pin, language, goal_type, target_delta, diet_preference,
-            weight_kg, daily_calorie_target, protein_target_g, step_target,
-            workout_days, steps_today, workout_done_today, checkin_date,
-            streak_days, xp, plan_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-        ON CONFLICT(username) DO UPDATE SET
-            language=excluded.language,
-            goal_type=excluded.goal_type,
-            target_delta=excluded.target_delta,
-            diet_preference=excluded.diet_preference,
-            weight_kg=excluded.weight_kg,
-            daily_calorie_target=excluded.daily_calorie_target,
-            protein_target_g=excluded.protein_target_g,
-            step_target=excluded.step_target,
-            workout_days=excluded.workout_days,
-            steps_today=excluded.steps_today,
-            workout_done_today=excluded.workout_done_today,
-            checkin_date=excluded.checkin_date,
-            plan_json=excluded.plan_json,
-            updated_at=CURRENT_TIMESTAMP
-    """, (
-        uname, pin, req.language, req.goal_type, req.target_delta, req.diet_preference,
-        req.weight_kg, req.daily_calorie_target, req.protein_target_g, req.step_target,
-        req.workout_days, steps_today, workout_done, today_str, streak, xp, json.dumps(plan),
-    ))
-    conn.commit()
-    row = cur.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
-    conn.close()
-    return {"profile": _serialize_profile(row)}
+        xp_gain = 15
+        if req.steps_completed >= row["step_target"]:
+            xp_gain += 40
+        if req.workout_done:
+            xp_gain += 60
 
+        today = _today_str()
+        prev_date = row["checkin_date"] if _has_col(row, "checkin_date") else ""
+        streak = row["streak_days"]
+        if prev_date != today and (req.steps_completed >= row["step_target"] or req.workout_done):
+            streak += 1
 
-@coach_router.post("/checkin")
-def checkin(req: CheckinRequest):
-    init_coach_db()
-    uname = req.username.strip().lower()
-    today_str = date.today().isoformat()
-    conn = get_conn()
-    cur = conn.cursor()
-    row = cur.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
-    if row is None:
-        conn.close()
-        raise HTTPException(status_code=404, detail="Profile not found. Sign in first.")
-
-    prev_steps = row["steps_today"] if row["checkin_date"] == today_str else 0
-    prev_workout = row["workout_done_today"] if row["checkin_date"] == today_str else 0
-
-    xp_gain = 0
-    streak_gain = 0
-    if req.steps_completed >= row["step_target"] and prev_steps < row["step_target"]:
-        xp_gain += 40
-    if req.workout_done and not prev_workout:
-        xp_gain += 60
-        streak_gain = 1
-
-    new_workout = 1 if (req.workout_done or prev_workout) else 0
-    cur.execute("""
-        UPDATE coach_profiles
-        SET steps_today = ?, workout_done_today = ?, checkin_date = ?,
-            xp = xp + ?, streak_days = streak_days + ?, updated_at = CURRENT_TIMESTAMP
-        WHERE username = ?
-    """, (req.steps_completed, new_workout, today_str, xp_gain, streak_gain, uname))
-    conn.commit()
-    updated = cur.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
-    conn.close()
-
-    remaining = max(0, updated["step_target"] - req.steps_completed)
-    nudge = (
-        f"{remaining:,} steps left to hit today's target. Keep the streak alive!"
-        if remaining > 0
-        else f"Step target hit! Streak: {updated['streak_days']} days (+{xp_gain} XP)."
-    )
-    return {"xp_gained": xp_gain, "nudge": nudge, "profile": _serialize_profile(updated)}
-
-
-@coach_router.post("/restore")
-def restore_snapshot(req: RestoreRequest):
-    init_coach_db()
-    p = req.profile or {}
-    uname = str(p.get("username") or "demo_athlete").strip().lower()
-    today_str = date.today().isoformat()
-    plan = p.get("plan") if isinstance(p.get("plan"), dict) else {}
-    if not plan.get("workout_split"):
-        plan = _fallback_plan(
-            str(p.get("goal_type") or "Lose Weight & Inches"),
-            str(p.get("target_delta") or "-3 kg / -1.5 inches in 6 weeks"),
-            str(p.get("diet_preference") or "Veg (No Egg)"),
-            int(p.get("daily_calorie_target") or 1700),
-            int(p.get("protein_target_g") or 90),
-            int(p.get("step_target") or 9000),
-            int(p.get("workout_days") or 4),
+        new_xp = row["xp"] + xp_gain
+        conn.execute(
+            """
+            UPDATE coach_profiles
+            SET steps_today = ?, workout_done_today = ?, streak_days = ?, xp = ?,
+                checkin_date = ?, updated_at = ?
+            WHERE username = ?
+            """,
+            (
+                req.steps_completed,
+                1 if req.workout_done else 0,
+                streak,
+                new_xp,
+                today,
+                dt.datetime.utcnow().isoformat(),
+                uname,
+            ),
         )
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("""
-        INSERT INTO coach_profiles (
-            username, pin, language, goal_type, target_delta, diet_preference,
-            weight_kg, daily_calorie_target, protein_target_g, step_target,
-            workout_days, steps_today, workout_done_today, checkin_date,
-            streak_days, xp, plan_json, updated_at
-        ) VALUES (?, '1234', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-        ON CONFLICT(username) DO UPDATE SET
-            language=excluded.language,
-            goal_type=excluded.goal_type,
-            target_delta=excluded.target_delta,
-            diet_preference=excluded.diet_preference,
-            weight_kg=excluded.weight_kg,
-            daily_calorie_target=excluded.daily_calorie_target,
-            protein_target_g=excluded.protein_target_g,
-            step_target=excluded.step_target,
-            workout_days=excluded.workout_days,
-            steps_today=excluded.steps_today,
-            workout_done_today=excluded.workout_done_today,
-            checkin_date=excluded.checkin_date,
-            streak_days=excluded.streak_days,
-            xp=excluded.xp,
-            plan_json=excluded.plan_json,
-            updated_at=CURRENT_TIMESTAMP
-    """, (
-        uname,
-        str(p.get("language") or "Hinglish"),
-        str(p.get("goal_type") or "Lose Weight & Inches"),
-        str(p.get("target_delta") or "-3 kg / -1.5 inches in 6 weeks"),
-        str(p.get("diet_preference") or "Veg (No Egg)"),
-        float(p.get("weight_kg") or 58.0),
-        int(p.get("daily_calorie_target") or 1700),
-        int(p.get("protein_target_g") or 90),
-        int(p.get("step_target") or 9000),
-        int(p.get("workout_days") or 4),
-        int(p.get("steps_today") or 0),
-        1 if p.get("workout_done_today") else 0,
-        today_str,
-        int(p.get("streak_days") or 1),
-        int(p.get("xp") or 100),
-        json.dumps(plan),
-    ))
-    conn.commit()
-    row = cur.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
-    conn.close()
-    return {"profile": _serialize_profile(row)}
-
-class NudgeRequest(BaseModel):
-    username: str = Field(..., min_length=1, max_length=40)
-    language_code: str = "hi-IN"
+        conn.commit()
+        updated = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        nudge = f"+{xp_gain} XP logged! Streak is now {streak} days ({new_xp} total XP)."
+        return {"status": "ok", "nudge": nudge, "profile": _row_to_profile(updated)}
 
 
-@coach_router.post("/nudge")
-def coach_nudge(req: NudgeRequest):
+@router.post("/log-workout")
+def log_workout(req: WorkoutLogRequest) -> Dict[str, Any]:
     init_coach_db()
     uname = req.username.strip().lower()
-    conn = get_conn()
-    row = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
-    conn.close()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Profile not found.")
+    with _get_conn() as conn:
+        row = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Profile not found.")
 
-    profile = _serialize_profile(row)
-    remaining_steps = max(0, int(profile["step_target"]) - int(profile["steps_today"]))
-    gym_status = "Gym done" if profile["workout_done_today"] else f"{profile['workout_days']}x/wk gym pending"
-    spoken_text = (
-        f"{profile['streak_days']} day streak, {profile['xp']} XP. "
-        f"{remaining_steps} steps left today. {gym_status}."
+        logs = _safe_json_list(
+            row["workout_logs_json"] if _has_col(row, "workout_logs_json") else None,
+            [],
+        )
+        xp_earned = max(40, min(120, req.duration_min * 2))
+        entry = {
+            "id": len(logs) + 1,
+            "date": _today_str(),
+            "exercise": req.exercise,
+            "duration_min": req.duration_min,
+            "calories_burned": req.calories_burned,
+            "xp_earned": xp_earned,
+            "notes": req.notes,
+        }
+        logs.insert(0, entry)
+
+        today = _today_str()
+        prev_date = row["checkin_date"] if _has_col(row, "checkin_date") else ""
+        streak = row["streak_days"] + (1 if prev_date != today else 0)
+        new_xp = row["xp"] + xp_earned
+        prev_burned = row["burned_kcal_today"] if _has_col(row, "burned_kcal_today") else 0
+        new_burned = prev_burned + req.calories_burned
+
+        conn.execute(
+            """
+            UPDATE coach_profiles
+            SET workout_done_today = 1, burned_kcal_today = ?, streak_days = ?, xp = ?,
+                checkin_date = ?, workout_logs_json = ?, updated_at = ?
+            WHERE username = ?
+            """,
+            (
+                new_burned,
+                streak,
+                new_xp,
+                today,
+                json.dumps(logs[:20]),
+                dt.datetime.utcnow().isoformat(),
+                uname,
+            ),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        msg = (
+            f"Logged {req.exercise} ({req.duration_min}m, -{req.calories_burned} kcal)! "
+            f"+{xp_earned} XP · {streak}-day streak!"
+        )
+        return {"status": "ok", "nudge": msg, "workout": entry, "profile": _row_to_profile(updated)}
+
+
+@router.post("/unplanned-meal")
+def handle_unplanned_meal(req: UnplannedMealRequest) -> Dict[str, Any]:
+    init_coach_db()
+    uname = req.username.strip().lower()
+    with _get_conn() as conn:
+        row = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Profile not found.")
+
+        plan_raw = row["plan_json"] if _has_col(row, "plan_json") else "{}"
+        try:
+            plan = json.loads(plan_raw) if plan_raw else {}
+        except Exception:
+            plan = {}
+        notifs = _safe_json_list(
+            row["notifications_json"] if _has_col(row, "notifications_json") else None,
+            [],
+        )
+        target_kcal = row["daily_calorie_target"]
+        burned_today = row["burned_kcal_today"] if _has_col(row, "burned_kcal_today") else 0
+        net_after = req.current_consumed_kcal + req.calories - burned_today
+        surplus = max(0, net_after - target_kcal)
+
+        burn_mins = max(15, min(40, round(req.calories / 9)))
+        recovery_move = (
+            f"Unplanned Recovery Finisher: {burn_mins}m Brisk Incline Walk + "
+            f"3x30s Mountain Climbers (~{req.calories} kcal)"
+        )
+
+        split = plan.get("workout_split", [])
+        if split:
+            exercises = split[0].get("exercises", [])
+            if not any("Unplanned Recovery Finisher" in e for e in exercises):
+                exercises.append(recovery_move)
+                split[0]["exercises"] = exercises
+                plan["workout_split"] = split
+
+        alert = {
+            "id": f"unplanned_{len(notifs) + 1}",
+            "title": f"Unplanned Meal Logged: {req.meal_name} (+{req.calories} kcal)",
+            "body": (
+                f"{'Surplus +' + str(surplus) + ' kcal! ' if surplus > 0 else ''}"
+                f"Updated Today's Workout with: {recovery_move}."
+            ),
+            "type": "adjustment",
+        }
+        notifs.insert(0, alert)
+
+        conn.execute(
+            """
+            UPDATE coach_profiles
+            SET plan_json = ?, notifications_json = ?, updated_at = ?
+            WHERE username = ?
+            """,
+            (json.dumps(plan), json.dumps(notifs[:12]), dt.datetime.utcnow().isoformat(), uname),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        return {
+            "status": "ok",
+            "adjustment": recovery_move,
+            "surplus_kcal": surplus,
+            "nudge": alert["body"],
+            "profile": _row_to_profile(updated),
+        }
+
+
+@router.post("/redeem")
+def redeem_reward(req: RedeemRequest) -> Dict[str, Any]:
+    init_coach_db()
+    uname = req.username.strip().lower()
+    reward = next((r for r in REWARD_CATALOG if r["id"] == req.reward_id), None)
+    if not reward:
+        raise HTTPException(status_code=404, detail="Reward not found.")
+
+    with _get_conn() as conn:
+        row = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Profile not found.")
+
+        redeemed = _safe_json_list(
+            row["redeemed_rewards_json"] if _has_col(row, "redeemed_rewards_json") else None,
+            [],
+        )
+        if any(r.get("id") == reward["id"] for r in redeemed if isinstance(r, dict)):
+            return {"status": "ok", "nudge": f"Already unlocked: {reward['code']}", "profile": _row_to_profile(row)}
+
+        if row["xp"] < reward["cost_xp"]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Need {reward['cost_xp']} XP (you have {row['xp']} XP). Log a workout or steps to earn more!",
+            )
+
+        new_xp = row["xp"] - reward["cost_xp"]
+        redeemed.insert(0, {**reward, "redeemed_at": _today_str()})
+        conn.execute(
+            """
+            UPDATE coach_profiles
+            SET xp = ?, redeemed_rewards_json = ?, updated_at = ?
+            WHERE username = ?
+            """,
+            (new_xp, json.dumps(redeemed), dt.datetime.utcnow().isoformat(), uname),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        return {
+            "status": "ok",
+            "nudge": f"Unlocked {reward['title']}! Voucher code: {reward['code']}",
+            "profile": _row_to_profile(updated),
+        }
+
+
+@router.post("/nudge")
+def voice_nudge(req: NudgeRequest) -> Dict[str, Any]:
+    init_coach_db()
+    uname = req.username.strip().lower()
+    with _get_conn() as conn:
+        _seed_demo_if_missing(conn)
+        row = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Profile not found.")
+
+    rem_steps = max(0, row["step_target"] - row["steps_today"])
+    nudge_text = (
+        f"Namaste {row['username']}! {rem_steps} steps bache hain aur {row['protein_target_g']}g protein target lock hai. "
+        f"Aaj ka workout complete karo aur {row['streak_days']}-day streak bachao!"
     )
 
-    audio_base64 = None
-    audio_error = None
+    audio_b64: Optional[str] = None
+    audio_error: Optional[str] = None
     try:
-        from main import synthesize_coach_voice
-        audio_base64, audio_error = synthesize_coach_voice(spoken_text, req.language_code)
+        from sarvam_services import synthesize_coach_voice  # type: ignore
+
+        audio_b64 = synthesize_coach_voice(nudge_text, req.language_code)
     except Exception as exc:
-        audio_error = f"{type(exc).__name__}: {exc}"
+        audio_error = str(exc)
 
     return {
-        "nudge": spoken_text,
-        "audio_base64": audio_base64,
+        "status": "ok",
+        "nudge": nudge_text,
+        "audio_base64": audio_b64,
         "audio_error": audio_error,
-        "profile": profile,
+        "profile": _row_to_profile(row),
     }
+
+
+@router.post("/restore")
+def restore_profile(req: RestoreRequest) -> Dict[str, Any]:
+    init_coach_db()
+    p = req.profile
+    uname = str(p.get("username", "demo_athlete")).strip().lower()
+    with _get_conn() as conn:
+        row = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        plan_json = json.dumps(p.get("plan") or {})
+        if not row:
+            conn.execute(
+                """
+                INSERT INTO coach_profiles (
+                    username, pin, language, goal_type, target_delta, diet_preference,
+                    weight_kg, daily_calorie_target, protein_target_g, step_target, workout_days,
+                    steps_today, workout_done_today, streak_days, xp, checkin_date, plan_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    uname,
+                    _hash_pin("1234"),
+                    p.get("language", "Hinglish"),
+                    p.get("goal_type", "Lose Weight & Inches"),
+                    p.get("target_delta", "-3 kg / -1.5 inches in 6 weeks"),
+                    p.get("diet_preference", "Veg (No Egg)"),
+                    float(p.get("weight_kg", 58)),
+                    int(p.get("daily_calorie_target", 1700)),
+                    int(p.get("protein_target_g", 90)),
+                    int(p.get("step_target", 9000)),
+                    int(p.get("workout_days", 4)),
+                    int(p.get("steps_today", 0)),
+                    int(p.get("workout_done_today", 0)),
+                    int(p.get("streak_days", 1)),
+                    int(p.get("xp", 120)),
+                    str(p.get("checkin_date", "")),
+                    plan_json,
+                    dt.datetime.utcnow().isoformat(),
+                ),
+            )
+            conn.commit()
+        updated = conn.execute("SELECT * FROM coach_profiles WHERE username = ?", (uname,)).fetchone()
+        return {"status": "ok", "profile": _row_to_profile(updated)}
+
+
+coach_router = router

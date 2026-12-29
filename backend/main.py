@@ -1,8 +1,10 @@
 import os
 import json
+import base64
 import hashlib
 import sqlite3
 import tempfile
+import urllib.request
 from pathlib import Path
 from datetime import date
 from typing import Optional
@@ -162,6 +164,65 @@ def fallback_meal_estimate(meal_text: str) -> dict:
     if "paneer" in lower:
         return {"item": meal_text.strip(), "calories": 340, "protein_g": 20.0, "carbs_g": 14.0, "fats_g": 21.0, "coach_tip": "Good protein hit for recovery!", "fallback": True}
     return {"item": meal_text.strip(), "calories": 300, "protein_g": 9.0, "carbs_g": 42.0, "fats_g": 10.0, "coach_tip": "Estimated meal logged, stay consistent!", "fallback": True}
+
+
+def analyze_plate_with_gemini(image_bytes: bytes, mime_type: str, language: str, dietary_pref: str) -> Optional[dict]:
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None
+
+    model = os.getenv("SPOTTR_VISION_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+
+    prompt = (
+        "Identify the visible food items in this plate or bowl photo and estimate nutrition. "
+        f"Diet context: {dietary_pref}. Coach tip language: {language}. "
+        "Return ONLY JSON with keys: item (string), calories (number), protein_g (number), "
+        "carbs_g (number), fats_g (number), fiber_g (number), iron_mg (number), "
+        "calcium_mg (number), b12_mcg (number), coach_tip (short <=12 words)."
+    )
+
+    payload = {
+        "contents": [{
+            "parts": [
+                {"text": prompt},
+                {
+                    "inline_data": {
+                        "mime_type": mime_type or "image/jpeg",
+                        "data": base64.b64encode(image_bytes).decode("ascii"),
+                    }
+                },
+            ]
+        }],
+        "generationConfig": {"responseMimeType": "application/json"},
+    }
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        text = data["candidates"][0]["content"]["parts"][0]["text"]
+        parsed = extract_json_object(text)
+        parsed["item"] = str(parsed.get("item") or "Scanned Plate").strip()
+        parsed["calories"] = max(1, int(round(float(parsed.get("calories", 350)))))
+        parsed["protein_g"] = round(float(parsed.get("protein_g", 14.0)), 1)
+        parsed["carbs_g"] = round(float(parsed.get("carbs_g", 35.0)), 1)
+        parsed["fats_g"] = round(float(parsed.get("fats_g", 12.0)), 1)
+        parsed["fiber_g"] = round(float(parsed.get("fiber_g", 5.0)), 1)
+        parsed["iron_mg"] = round(float(parsed.get("iron_mg", 2.5)), 1)
+        parsed["calcium_mg"] = round(float(parsed.get("calcium_mg", 140.0)), 1)
+        parsed["b12_mcg"] = round(float(parsed.get("b12_mcg", 0.5)), 2)
+        parsed["coach_tip"] = str(parsed.get("coach_tip") or "Scanned plate logged!").strip()
+        parsed["fallback"] = False
+        return parsed
+    except Exception as exc:
+        print(f"[GEMINI VISION ERROR] model={model}: {type(exc).__name__}: {exc}")
+        return None
 
 
 def calculate_burn_quests(surplus_kcal: int, weight_kg: float):
@@ -495,11 +556,50 @@ async def scan_meal(
     if not img_bytes:
         raise HTTPException(status_code=400, detail="Empty image upload.")
 
+    conn = get_db()
+    profile = dict(conn.execute("SELECT * FROM user_profile WHERE id = 1").fetchone())
+    conn.close()
+
+    mime_type = image.content_type or ("image/png" if (image.filename or "").lower().endswith(".png") else "image/jpeg")
+    vision = analyze_plate_with_gemini(img_bytes, mime_type, language, profile["dietary_pref"])
+
+    if vision:
+        conn = get_db()
+        conn.execute(
+            """
+            INSERT INTO daily_logs (log_date, item, calories, protein_g, carbs_g, fats_g, source, coach_tip)
+            VALUES (?, ?, ?, ?, ?, ?, 'vision', ?)
+            """,
+            (
+                date.today().isoformat(),
+                vision["item"],
+                int(vision["calories"]),
+                float(vision.get("protein_g", 0)),
+                float(vision.get("carbs_g", 0)),
+                float(vision.get("fats_g", 0)),
+                vision.get("coach_tip", ""),
+            ),
+        )
+        conn.execute("UPDATE user_profile SET xp = xp + 15 WHERE id = 1")
+        conn.commit()
+        conn.close()
+
+        state = build_dashboard_state()
+        coach_msg = f"Vision scan ({image.filename or 'plate.jpg'}): {vision['item']} (~{vision['calories']} kcal). {vision['coach_tip']}"
+        audio_base64, audio_error = synthesize_coach_voice(coach_msg, language)
+        return {
+            "logged_meal": vision,
+            "coach_message": coach_msg,
+            "audio_base64": audio_base64,
+            "audio_error": audio_error,
+            "state": state,
+        }
+
     prompt_desc = f"Uploaded meal photo ({image.filename or 'plate.jpg'}, {len(img_bytes)} bytes)"
     result = log_meal(MealRequest(meal_text=prompt_desc, language=language, speak_reply=False))
     result["coach_message"] = (
         f"Image received ({image.filename or 'plate.jpg'}). Estimated {result['logged_meal']['calories']} kcal "
-        "(Sarvam /v1/chat/completions rejects image arrays; use text/voice for exact items)."
+        "(Sarvam /v1/chat/completions rejects image arrays; set GEMINI_API_KEY for vision scans)."
     )
     return result
 
