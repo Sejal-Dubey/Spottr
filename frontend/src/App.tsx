@@ -5,6 +5,8 @@ import { CoachHub, type CoachProfile, type CoachStage } from "./components/Coach
 const RAW_API_BASE = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8001";
 const API_BASE = RAW_API_BASE.replace(/\/+$/, "");
 
+type ActiveTab = "gym" | "meals";
+type MealsSubTab = "log" | "swaps" | "groceries";
 type Language = { code: string; label: string };
 type BurnQuest = {
   id: string;
@@ -30,6 +32,14 @@ type MealLog = {
   source: string;
   coach_tip: string;
 };
+type WorkoutLogItem = {
+  id: string;
+  name: string;
+  minutes: number;
+  kcal: number;
+  xp: number;
+  timeLabel: string;
+};
 type PlateMeta = {
   item: string;
   calories: number;
@@ -38,6 +48,12 @@ type PlateMeta = {
   iron_mg: number;
   calcium_mg: number;
   b12_mcg: number;
+};
+type CrossTabNudge = {
+  targetTab: ActiveTab;
+  ctaLabel: string;
+  deltaLabel: string;
+  message: string;
 };
 type DashboardState = {
   profile: {
@@ -70,9 +86,42 @@ type DashboardState = {
 };
 
 const QUICK_MEALS = [
-  "sham ko 1 samosa aur chai",
-  "2 roti aur dal",
+  "2 roti + masoor dal",
   "100g paneer tikka + salad",
+  "suji chilla + curd",
+  "poha + peanuts",
+];
+
+const WORKOUT_SPLITS = [
+  {
+    day: "Day 1",
+    title: "Upper Push + Core",
+    focus: "Incline Push-ups 3x12 - Shoulder Press 3x10 - Tricep Dips 3x12 - Plank 3x45s",
+  },
+  {
+    day: "Day 2",
+    title: "Lower Body + Glutes",
+    focus: "Goblet Squats 4x12 - RDL 3x12 - Reverse Lunges 3x10/leg - Calf Raises 3x15",
+  },
+  {
+    day: "Day 3",
+    title: "Upper Pull + Posture",
+    focus: "Lat Pulldown / Rows 4x12 - Single-Arm Row 3x10 - Face Pulls 3x15 - Dead Bug 3x12",
+  },
+  {
+    day: "Day 4",
+    title: "Metabolic Finisher",
+    focus: "Kettlebell Swings 4x15 - Step-Ups 3x12/leg - Mountain Climbers 3x30s - 20m Walk",
+  },
+];
+
+const GROCERY_ITEMS = [
+  "Paneer (250g)",
+  "Masoor / Moong Dal",
+  "Rolled Oats & Suji",
+  "Curd / Greek Yogurt",
+  "Spinach & Bhindi",
+  "Mixed Seeds & Walnuts",
 ];
 
 function SpottrLogo() {
@@ -177,25 +226,54 @@ async function readErrorDetail(res: Response): Promise<string> {
   }
 }
 
+function parseWorkoutText(text: string): { name: string; minutes: number; kcal: number } {
+  const trimmed = text.trim();
+  const minMatch = trimmed.match(/(\d+)\s*(?:m|min|mins|minutes)/i);
+  const kcalMatch = trimmed.match(/(\d+)\s*(?:kcal|cal)/i);
+  const minutes = minMatch ? Math.max(5, Number(minMatch[1])) : 30;
+  const kcal = kcalMatch ? Math.max(30, Number(kcalMatch[1])) : Math.round(minutes * 6.2);
+  const cleanName = trimmed.replace(/\b\d+\s*(?:m|min|mins|minutes|kcal|cal)\b/gi, "").trim();
+  return {
+    name: cleanName || "Strength + Finisher",
+    minutes,
+    kcal,
+  };
+}
+
 export default function App() {
   const [stage, setStage] = useState<CoachStage>("landing");
+  const [activeTab, setActiveTab] = useState<ActiveTab>("gym");
+  const [mealsSubTab, setMealsSubTab] = useState<MealsSubTab>("log");
   const [activeProfile, setActiveProfile] = useState<CoachProfile | null>(null);
   const [menuOpen, setMenuOpen] = useState<"settings" | "profile" | "alerts" | null>(null);
 
   const [state, setState] = useState<DashboardState | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [mealText, setMealText] = useState("");
+  const [workoutText, setWorkoutText] = useState("");
+  const [workoutMinutes, setWorkoutMinutes] = useState("35");
+  const [workoutKcal, setWorkoutKcal] = useState("220");
+  const [stepsInput, setStepsInput] = useState("6400");
+  const [gymCheckedIn, setGymCheckedIn] = useState(false);
+  const [workoutLogs, setWorkoutLogs] = useState<WorkoutLogItem[]>([
+    { id: "seed-1", name: "Upper Body Push + Core", minutes: 35, kcal: 220, xp: 70, timeLabel: "Today" },
+  ]);
+
   const [lang, setLang] = useState("hi-IN");
-  const [coachMsg, setCoachMsg] = useState("Ready to log your next meal or samosa recovery quest.");
+  const [coachMsg, setCoachMsg] = useState("Ready to log your next meal or workout.");
   const [lastAudio, setLastAudio] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [recording, setRecording] = useState(false);
   const [lastPlateMeta, setLastPlateMeta] = useState<PlateMeta | null>(null);
+  const [crossTabNudge, setCrossTabNudge] = useState<CrossTabNudge | null>(null);
+  const [scoreDeltaToast, setScoreDeltaToast] = useState<string | null>(null);
+  const [checkedGroceries, setCheckedGroceries] = useState<Record<string, boolean>>({});
 
   const [theme, setTheme] = useState<"light" | "dark">("light");
-  const [showSwaps, setShowSwaps] = useState(false);
   const [expandedMealIds, setExpandedMealIds] = useState<Record<number, boolean>>({});
 
+  const mealInputRef = useRef<HTMLInputElement | null>(null);
+  const workoutInputRef = useRef<HTMLInputElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
@@ -206,6 +284,13 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
+
+  const flashScoreDelta = (label: string) => {
+    setScoreDeltaToast(label);
+    window.setTimeout(() => {
+      setScoreDeltaToast((prev) => (prev === label ? null : prev));
+    }, 3200);
+  };
 
   const playAudio = (b64?: string | null) => {
     if (!b64) return;
@@ -231,33 +316,64 @@ export default function App() {
     });
   }, []);
 
-  const applyResponse = (data: {
-    coach_message?: string;
-    audio_base64?: string | null;
-    state?: DashboardState;
-    transcript?: string;
-  }) => {
+  const applyResponse = (
+    data: {
+      coach_message?: string;
+      audio_base64?: string | null;
+      state?: DashboardState;
+      transcript?: string;
+      logged_meal?: { item?: string; calories?: number; protein_g?: number };
+    },
+    source: "meal" | "workout"
+  ) => {
     setErrorMsg(null);
+    const prevXp = state?.profile.xp ?? 0;
     const prefix = data.transcript ? `Heard "${data.transcript}" — ` : "";
     if (data.coach_message) setCoachMsg(prefix + data.coach_message);
-    if (data.state) setState(data.state);
+    if (data.state) {
+      setState(data.state);
+      const gained = Math.max(15, data.state.profile.xp - prevXp);
+      flashScoreDelta(`+${gained} XP`);
+    }
     playAudio(data.audio_base64);
+
+    if (source === "meal") {
+      const itemName = data.logged_meal?.item || data.state?.meals?.[0]?.item || "Logged Meal";
+      const proteinVal = data.logged_meal?.protein_g ?? data.state?.meals?.[0]?.protein_g ?? 12;
+      setCrossTabNudge({
+        targetTab: "gym",
+        ctaLabel: "Open Gym Goals",
+        deltaLabel: `+${proteinVal}g P`,
+        message: `${itemName} logged. Gym tab updated your evening finisher & recovery readiness.`,
+      });
+    } else {
+      setCrossTabNudge({
+        targetTab: "meals",
+        ctaLabel: "Open Meals Buffer",
+        deltaLabel: "Buffer +",
+        message: "Workout synced. Meals tab unlocked an extra recovery buffer for today.",
+      });
+    }
   };
 
-  const handleLogMeal = async (e: React.FormEvent) => {
+  const handleLogMeal = async (e: React.FormEvent, overrideText?: string) => {
     e.preventDefault();
-    if (!mealText.trim()) return;
+    const textToLog = (overrideText ?? mealText).trim();
+    if (!textToLog) return;
     setLoading(true);
     setErrorMsg(null);
     try {
       const res = await fetch(`${API_BASE}/api/log-meal`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ meal_text: mealText, language: lang, speak_reply: true }),
+        body: JSON.stringify({ meal_text: textToLog, language: lang, speak_reply: true }),
       });
       if (!res.ok) throw new Error(await readErrorDetail(res));
-      applyResponse(await res.json());
+      const payload = await res.json();
+      applyResponse(payload, "meal");
       setMealText("");
+      setActiveTab("meals");
+      setMealsSubTab("log");
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Meal log failed.";
       setErrorMsg(msg);
@@ -267,7 +383,7 @@ export default function App() {
     }
   };
 
-  const handleCompleteQuest = async (q: BurnQuest) => {
+  const submitWorkout = async (params: { exercise: string; minutes: number; kcal: number; xp: number }) => {
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -275,21 +391,63 @@ export default function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          exercise: q.exercise,
-          minutes: q.minutes,
-          burned_kcal: q.estimated_burn_kcal,
-          xp_reward: q.xp_reward,
+          exercise: params.exercise,
+          minutes: params.minutes,
+          burned_kcal: params.kcal,
+          xp_reward: params.xp,
         }),
       });
       if (!res.ok) throw new Error(await readErrorDetail(res));
-      applyResponse(await res.json());
+      const payload = await res.json();
+      setWorkoutLogs((prev) => [
+        {
+          id: `${Date.now()}`,
+          name: params.exercise,
+          minutes: params.minutes,
+          kcal: params.kcal,
+          xp: params.xp,
+          timeLabel: "Just now",
+        },
+        ...prev.slice(0, 5),
+      ]);
+      applyResponse(payload, "workout");
+      setWorkoutText("");
+      setActiveTab("gym");
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Quest update failed.";
+      const msg = err instanceof Error ? err.message : "Workout log failed.";
       setErrorMsg(msg);
       setCoachMsg(msg);
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleLogWorkoutForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseWorkoutText(workoutText);
+    const mins = Number(workoutMinutes) > 0 ? Number(workoutMinutes) : parsed.minutes;
+    const kcal = Number(workoutKcal) > 0 ? Number(workoutKcal) : parsed.kcal;
+    const xp = Math.max(40, Math.round(kcal / 3));
+    await submitWorkout({ exercise: parsed.name, minutes: mins, kcal, xp });
+  };
+
+  const handleCompleteQuest = async (q: BurnQuest) => {
+    await submitWorkout({
+      exercise: q.exercise,
+      minutes: q.minutes,
+      kcal: q.estimated_burn_kcal,
+      xp: q.xp_reward,
+    });
+  };
+
+  const handleGymCheckIn = async () => {
+    setGymCheckedIn(true);
+    await submitWorkout({
+      exercise: `Gym Check-In (${Number(stepsInput) || 6400} steps)`,
+      minutes: 20,
+      kcal: 110,
+      xp: 45,
+    });
   };
 
   const cleanupAudio = () => {
@@ -333,7 +491,8 @@ export default function App() {
       try {
         const res = await fetch(`${API_BASE}/api/voice-log`, { method: "POST", body: fd });
         if (!res.ok) throw new Error(await readErrorDetail(res));
-        applyResponse(await res.json());
+        const payload = await res.json();
+        applyResponse(payload, activeTab === "gym" ? "workout" : "meal");
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : "Voice log failed.";
         setErrorMsg(msg);
@@ -388,7 +547,9 @@ export default function App() {
       const res = await fetch(`${API_BASE}/api/scan-meal`, { method: "POST", body: fd });
       if (!res.ok) throw new Error(await readErrorDetail(res));
       const payload = await res.json();
-      applyResponse(payload);
+      applyResponse(payload, "meal");
+      setActiveTab("meals");
+      setMealsSubTab("log");
       const topMeal = payload?.state?.meals?.[0];
       setLastPlateMeta({
         item: topMeal?.item || payload?.meal_name || file.name.replace(/\.[^.]+$/, "") || "Scanned Plate",
@@ -428,7 +589,14 @@ export default function App() {
       if (!res.ok) throw new Error(await readErrorDetail(res));
       const data = await res.json();
       if (data.profile) setActiveProfile(data.profile);
+      await loadDashboard().catch(() => {});
       setCoachMsg(data.nudge || `Updated today's workout after ${meta.item}.`);
+      setCrossTabNudge({
+        targetTab: "gym",
+        ctaLabel: "Open Gym Adjustment",
+        deltaLabel: "Synced",
+        message: `Flagged ${meta.item}. Gym tab now reflects your updated burn target.`,
+      });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Adjustment failed.";
       setErrorMsg(msg);
@@ -452,13 +620,41 @@ export default function App() {
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span className="brand-title">Spottr</span>
-            <span className="brand-pill">Hit the Gym</span>
+            <span className="brand-pill">2-Tab Loop</span>
+            {scoreDeltaToast && <span className="delta-pill">{scoreDeltaToast}</span>}
           </div>
           <p className="kpi-sub" style={{ marginTop: 0 }}>{subtitle}</p>
         </div>
       </button>
 
       <div className="topbar-actions">
+        <div className="primary-mode-tabs" role="tablist" aria-label="Spottr Sections">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "gym"}
+            className={`mode-tab ${activeTab === "gym" ? "is-active" : ""}`}
+            onClick={() => {
+              setStage("hub");
+              setActiveTab("gym");
+            }}
+          >
+            Gym
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "meals"}
+            className={`mode-tab ${activeTab === "meals" ? "is-active" : ""}`}
+            onClick={() => {
+              setStage("hub");
+              setActiveTab("meals");
+            }}
+          >
+            Meals
+          </button>
+        </div>
+
         <button
           className="icon-btn"
           type="button"
@@ -568,6 +764,7 @@ export default function App() {
         {renderTopbar(coachMsg)}
         <CoachHub
           stage={stage}
+          activeHubTab={activeTab}
           onStageChange={setStage}
           onProfileChange={setActiveProfile}
           languageCode={lang}
@@ -602,15 +799,28 @@ export default function App() {
 
   const { profile, summary, burn_quests, smart_swaps, meals, supported_languages } = state;
   const kcalPct = Math.min(100, Math.round((summary.consumed_kcal / Math.max(1, summary.daily_target_kcal)) * 100));
+  const proteinTargetG = 95;
+  const proteinPct = Math.min(100, Math.round((summary.protein_g / proteinTargetG) * 100));
   const xpPct = Math.min(100, Math.round((profile.xp / Math.max(1, profile.next_level_xp)) * 100));
-  const isSurplus = summary.surplus_kcal > 0;
+
+  const recoveryBufferKcal = Math.round(summary.burned_kcal * 0.5);
+  const adjustedTargetKcal = summary.daily_target_kcal + recoveryBufferKcal;
+  const comboCount = (meals.length > 0 ? 1 : 0) + (summary.burned_kcal > 0 ? 1 : 0);
+  const comboMultiplier = comboCount === 2 ? "1.2x" : "1.0x";
+  const unifiedScore = profile.xp + summary.burned_kcal + Math.round(summary.protein_g * 2);
+
+  const gymGoalNote =
+    summary.protein_g < 40
+      ? "Moderate volume — pair evening set with +20g protein."
+      : "Fuelled — ready for progressive overload or finisher.";
 
   return (
-    <div className="spottr-page" onClick={() => setMenuOpen(null)}>
+    <div className="spottr-page has-mobile-bar" onClick={() => setMenuOpen(null)}>
       {renderTopbar(coachMsg)}
 
       <CoachHub
         stage={stage}
+        activeHubTab={activeTab}
         onStageChange={setStage}
         onProfileChange={setActiveProfile}
         languageCode={lang}
@@ -622,153 +832,410 @@ export default function App() {
       />
 
       {stage === "hub" && (
-        <main className="focus-grid">
-          <section className="surface-card panel">
-            <h2 className="panel-title">Daily Targets &amp; XP</h2>
-            <p className="kpi-sub">
-              Calories: {summary.consumed_kcal} / {summary.daily_target_kcal} kcal ({kcalPct}%) · Burned: {summary.burned_kcal} kcal
-            </p>
-            <div className="duo-meter">
-              <span style={{ width: `${kcalPct}%` }} />
-            </div>
-            <p className="kpi-sub" style={{ marginTop: 10 }}>
-              Level {profile.level} · {profile.xp} / {profile.next_level_xp} XP ({xpPct}%) · Shield {profile.shield_hp} HP
-            </p>
-            <div className="duo-meter">
-              <span style={{ width: `${xpPct}%` }} />
-            </div>
-            <p className="kpi-sub" style={{ marginTop: 10 }}>
-              Macros: P {summary.protein_g}g · C {summary.carbs_g}g · F {summary.fats_g}g
-            </p>
-            {isSurplus && (
-              <div className="alert-box" role="status" style={{ marginTop: 10 }}>
-                Surplus alert: {summary.surplus_kcal} kcal over net target.
+        <>
+          {crossTabNudge && crossTabNudge.targetTab !== activeTab && (
+            <div className="nudge-banner surface-card" role="status">
+              <div className="nudge-copy">
+                <span className="delta-pill">{crossTabNudge.deltaLabel}</span>
+                <span>{crossTabNudge.message}</span>
               </div>
-            )}
-          </section>
-
-          <section className="surface-card panel">
-            <h2 className="panel-title">Voice &amp; Text Meal Logger</h2>
-            <form onSubmit={handleLogMeal} style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
-              <select className="input" value={lang} onChange={(e) => setLang(e.target.value)} style={{ maxWidth: 170 }}>
-                {supported_languages.map((l) => (
-                  <option key={l.code} value={l.code}>
-                    {l.label}
-                  </option>
-                ))}
-              </select>
-              <input
-                className="input"
-                style={{ flex: 1, minWidth: 200 }}
-                value={mealText}
-                onChange={(e) => setMealText(e.target.value)}
-                placeholder="e.g. 2 roti, dal, aur bhindi"
-              />
-              <button className="btn btn-brand" type="submit" disabled={loading}>
-                {loading ? "Logging..." : "Log Meal"}
-              </button>
-            </form>
-
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
-              <button className="btn" type="button" disabled={loading} onClick={toggleVoice}>
-                {recording ? "Stop & Transcribe" : "Record Voice (Saaras)"}
-              </button>
-              <label className="btn" style={{ cursor: "pointer" }}>
-                Take Plate Photo
-                <input type="file" accept="image/*" capture="environment" hidden onChange={handleScanImage} />
-              </label>
-              <label className="btn" style={{ cursor: "pointer" }}>
-                Upload Plate
-                <input type="file" accept="image/*" hidden onChange={handleScanImage} />
-              </label>
-              <button className="btn" type="button" onClick={() => setShowSwaps((s) => !s)}>
-                {showSwaps ? "Hide Swaps" : `Smart Swaps (${smart_swaps.length})`}
+              <button
+                type="button"
+                className="btn btn-brand"
+                onClick={() => {
+                  setActiveTab(crossTabNudge.targetTab);
+                  setCrossTabNudge(null);
+                }}
+              >
+                {crossTabNudge.ctaLabel}
               </button>
             </div>
+          )}
 
-            {lastPlateMeta && (
-              <div className="subcard" style={{ marginTop: 10 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                  <strong>{lastPlateMeta.item} · {lastPlateMeta.calories} kcal</strong>
-                  {activeProfile && (
-                    <button className="btn" type="button" disabled={loading} onClick={() => flagPlateAsUnplanned(lastPlateMeta)}>
-                      Flag Unplanned → Adjust Workout
-                    </button>
-                  )}
-                </div>
-                <div className="micro-grid">
-                  <span className="micro-chip">Protein: {lastPlateMeta.protein_g}g</span>
-                  <span className="micro-chip">Fiber: {lastPlateMeta.fiber_g}g</span>
-                  <span className="micro-chip">Iron: {lastPlateMeta.iron_mg}mg</span>
-                  <span className="micro-chip">Calcium: {lastPlateMeta.calcium_mg}mg</span>
-                  <span className="micro-chip">B12: {lastPlateMeta.b12_mcg}mcg</span>
-                </div>
-              </div>
-            )}
-
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
-              {QUICK_MEALS.map((qm) => (
-                <button key={qm} className="btn" type="button" onClick={() => setMealText(qm)}>
-                  {qm}
-                </button>
-              ))}
+          {errorMsg && (
+            <div className="alert-box" role="alert" style={{ marginBottom: 12 }}>
+              <span className="alert-icon">!</span>
+              <span>{errorMsg}</span>
             </div>
+          )}
 
-            {showSwaps && (
-              <div style={{ marginTop: 12, display: "grid", gap: 8 }}>
-                {smart_swaps.map((s) => (
-                  <div key={s.meal} className="subcard">
-                    <strong>{s.meal}</strong> — {s.kcal} kcal · {s.protein_g}g protein ({s.tag})
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="surface-card panel">
-            <h2 className="panel-title">Burn Quests</h2>
-            <div style={{ display: "grid", gap: 8, marginTop: 10 }}>
-              {burn_quests.map((q) => (
-                <div
-                  key={q.id}
-                  className="quest-row"
-                  style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}
-                >
-                  <div>
-                    <strong>{q.exercise}</strong>
-                    <div className="kpi-sub">
-                      {q.minutes} min · ~{q.estimated_burn_kcal} kcal · +{q.xp_reward} XP
+          <div className="spottr-shell">
+            <main className="spottr-main">
+              {activeTab === "gym" ? (
+                <div className="bento-stack">
+                  <section className="surface-card panel">
+                    <div className="panel-head">
+                      <div>
+                        <h2 className="panel-title">Gym Logger (Text + Voice)</h2>
+                        <p className="kpi-sub">Type anything freely or tap Voice Log — updates Score, Shield HP, and Meals buffer.</p>
+                      </div>
+                      <span className="badge-pill">Adjusted Target: {adjustedTargetKcal} kcal</span>
                     </div>
-                  </div>
-                  <button className="btn btn-brand" disabled={loading} onClick={() => handleCompleteQuest(q)}>
-                    Complete
-                  </button>
-                </div>
-              ))}
-            </div>
-          </section>
 
-          <section className="surface-card panel">
-            <h2 className="panel-title">Today&apos;s Meals ({meals.length})</h2>
-            <div style={{ display: "grid", gap: 8, marginTop: 10 }}>
-              {meals.map((m) => (
-                <div key={m.id} className="quest-row">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <strong>{m.item}</strong>
-                    <button className="btn" type="button" onClick={() => toggleMealDetails(m.id)}>
-                      {expandedMealIds[m.id] ? "Less" : `${m.calories} kcal`}
-                    </button>
-                  </div>
-                  {expandedMealIds[m.id] && (
-                    <p className="kpi-sub" style={{ marginTop: 6 }}>
-                      {m.calories} kcal · P {m.protein_g}g · C {m.carbs_g}g · F {m.fats_g}g · {m.coach_tip}
-                    </p>
-                  )}
+                    <form onSubmit={handleLogWorkoutForm} className="dual-log-form">
+                      <input
+                        ref={workoutInputRef}
+                        className="input"
+                        value={workoutText}
+                        onChange={(e) => setWorkoutText(e.target.value)}
+                        placeholder="Write any workout..."
+                      />
+                      <input
+                        className="input num-input"
+                        type="number"
+                        min={5}
+                        max={240}
+                        value={workoutMinutes}
+                        onChange={(e) => setWorkoutMinutes(e.target.value)}
+                        aria-label="Minutes"
+                        placeholder="Min"
+                      />
+                      <input
+                        className="input num-input"
+                        type="number"
+                        min={20}
+                        max={1500}
+                        value={workoutKcal}
+                        onChange={(e) => setWorkoutKcal(e.target.value)}
+                        aria-label="Calories burned"
+                        placeholder="kcal"
+                      />
+                      <button className="btn btn-brand" type="submit" disabled={loading}>
+                        Log Workout
+                      </button>
+                      <button
+                        className={`btn btn-voice ${recording ? "is-recording" : ""}`}
+                        type="button"
+                        disabled={loading}
+                        onClick={toggleVoice}
+                      >
+                        {recording ? "Stop Voice" : "Voice Log"}
+                      </button>
+                    </form>
+
+                    <div className="checkin-row">
+                      <input
+                        className="input num-input"
+                        type="number"
+                        min={0}
+                        max={50000}
+                        value={stepsInput}
+                        onChange={(e) => setStepsInput(e.target.value)}
+                        aria-label="Steps today"
+                      />
+                      <button className="btn" type="button" disabled={loading} onClick={handleGymCheckIn}>
+                        {gymCheckedIn ? "Gym Checked In ✓" : "Check In Gym"}
+                      </button>
+                      <span className="kpi-sub">{gymGoalNote}</span>
+                    </div>
+                  </section>
+
+                  <section className="surface-card panel">
+                    <div className="panel-head">
+                      <div>
+                        <h2 className="panel-title">Burn Quests &amp; Finishers</h2>
+                        <p className="kpi-sub">One-tap quests sync burn and XP directly to your unified score.</p>
+                      </div>
+                      <span className="badge-pill">{burn_quests.length} active</span>
+                    </div>
+                    <div className="quest-grid">
+                      {burn_quests.map((q) => (
+                        <div key={q.id} className="subcard quest-card">
+                          <div>
+                            <span className="badge-pill">{q.is_recovery ? "Recovery" : q.badge}</span>
+                            <strong style={{ display: "block", marginTop: 6 }}>{q.exercise}</strong>
+                            <div className="kpi-sub">
+                              {q.minutes}m · ~{q.estimated_burn_kcal} kcal · +{q.xp_reward} XP
+                            </div>
+                          </div>
+                          <button
+                            className="btn btn-brand"
+                            type="button"
+                            disabled={loading}
+                            onClick={() => handleCompleteQuest(q)}
+                          >
+                            Complete
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+
+                  <section className="surface-card panel">
+                    <div className="panel-head">
+                      <div>
+                        <h2 className="panel-title">4-Day Split &amp; Recent Sessions</h2>
+                        <p className="kpi-sub">Your weekly structure alongside today&apos;s logged sets.</p>
+                      </div>
+                    </div>
+                    <div className="workout-split-grid">
+                      {WORKOUT_SPLITS.map((split) => (
+                        <div key={split.day} className="subcard">
+                          <span className="badge-pill">{split.day}</span>
+                          <strong style={{ display: "block", marginTop: 6 }}>{split.title}</strong>
+                          <p className="kpi-sub">{split.focus}</p>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="log-list" style={{ marginTop: 12 }}>
+                      {workoutLogs.map((item) => (
+                        <div key={item.id} className="log-row">
+                          <div>
+                            <strong>{item.name}</strong>
+                            <div className="kpi-sub">{item.timeLabel} · {item.minutes}m</div>
+                          </div>
+                          <div className="log-meta">
+                            <span>{item.kcal} kcal</span>
+                            <span className="delta-pill">+{item.xp} XP</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
                 </div>
-              ))}
-            </div>
-          </section>
-        </main>
+              ) : (
+                <div className="bento-stack">
+                  <section className="surface-card panel">
+                    <div className="panel-head">
+                      <div>
+                        <h2 className="panel-title">Meals Logger (Text, Voice &amp; Photo)</h2>
+                        <p className="kpi-sub">Write anything freely, use Voice Log (indigo/amber), or scan a plate.</p>
+                      </div>
+                      <select
+                        className="input lang-select"
+                        value={lang}
+                        onChange={(e) => setLang(e.target.value)}
+                        aria-label="Language"
+                      >
+                        {supported_languages.map((l) => (
+                          <option key={l.code} value={l.code}>
+                            {l.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="subtabs">
+                      {(["log", "swaps", "groceries"] as const).map((sub) => (
+                        <button
+                          key={sub}
+                          type="button"
+                          className={`btn ${mealsSubTab === sub ? "btn-brand" : ""}`}
+                          onClick={() => setMealsSubTab(sub)}
+                        >
+                          {sub === "log" ? "Meal Log" : sub === "swaps" ? "Smart Swaps" : "Groceries"}
+                        </button>
+                      ))}
+                    </div>
+
+                    {mealsSubTab === "log" && (
+                      <>
+                        <form onSubmit={(e) => handleLogMeal(e)} className="dual-log-form">
+                          <input
+                            ref={mealInputRef}
+                            className="input"
+                            value={mealText}
+                            onChange={(e) => setMealText(e.target.value)}
+                            placeholder="Write any meal..."
+                          />
+                          <button className="btn btn-brand" type="submit" disabled={loading}>
+                            Log Meal
+                          </button>
+                          <button
+                            className={`btn btn-voice ${recording ? "is-recording" : ""}`}
+                            type="button"
+                            disabled={loading}
+                            onClick={toggleVoice}
+                          >
+                            {recording ? "Stop Voice" : "Voice Log"}
+                          </button>
+                          <label className="btn" style={{ cursor: "pointer" }}>
+                            Scan Plate
+                            <input type="file" accept="image/*" hidden disabled={loading} onChange={handleScanImage} />
+                          </label>
+                        </form>
+
+                        <div className="chip-row" style={{ marginTop: 10 }}>
+                          {QUICK_MEALS.map((qm) => (
+                            <button
+                              key={qm}
+                              type="button"
+                              className="chip-btn"
+                              disabled={loading}
+                              onClick={(e) => handleLogMeal(e, qm)}
+                            >
+                              {qm}
+                            </button>
+                          ))}
+                        </div>
+
+                        {lastPlateMeta && (
+                          <div className="subcard" style={{ marginTop: 12 }}>
+                            <div className="panel-head">
+                              <div>
+                                <strong>Scanned: {lastPlateMeta.item}</strong>
+                                <div className="kpi-sub">
+                                  {lastPlateMeta.calories} kcal · {lastPlateMeta.protein_g}g P · {lastPlateMeta.fiber_g}g fiber
+                                </div>
+                              </div>
+                              {activeProfile && (
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  disabled={loading}
+                                  onClick={() => flagPlateAsUnplanned(lastPlateMeta)}
+                                >
+                                  Flag Unplanned → Gym
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="log-list" style={{ marginTop: 12 }}>
+                          {meals.map((m) => {
+                            const expanded = Boolean(expandedMealIds[m.id]);
+                            return (
+                              <div key={m.id} className="log-row">
+                                <div style={{ flex: 1 }}>
+                                  <button
+                                    type="button"
+                                    className="link-btn"
+                                    onClick={() => toggleMealDetails(m.id)}
+                                  >
+                                    <strong>{m.item}</strong>
+                                  </button>
+                                  <div className="kpi-sub">{m.source} · {m.coach_tip}</div>
+                                  {expanded && (
+                                    <div className="kpi-sub" style={{ marginTop: 4 }}>
+                                      C: {m.carbs_g}g · F: {m.fats_g}g · Iron: {m.iron_mg ?? 0}mg · Ca: {m.calcium_mg ?? 0}mg · B12: {m.b12_mcg ?? 0}mcg
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="log-meta">
+                                  <span>{m.calories} kcal</span>
+                                  <span className="delta-pill">{m.protein_g}g P</span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+
+                    {mealsSubTab === "swaps" && (
+                      <div className="quest-grid">
+                        {smart_swaps.map((s) => (
+                          <div key={s.meal} className="subcard quest-card">
+                            <div>
+                              <span className="badge-pill">{s.tag}</span>
+                              <strong style={{ display: "block", marginTop: 6 }}>{s.meal}</strong>
+                              <div className="kpi-sub">{s.kcal} kcal · {s.protein_g}g protein</div>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn btn-brand"
+                              disabled={loading}
+                              onClick={(e) => handleLogMeal(e, s.meal)}
+                            >
+                              Log Swap
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {mealsSubTab === "groceries" && (
+                      <div className="log-list">
+                        {GROCERY_ITEMS.map((item) => {
+                          const checked = Boolean(checkedGroceries[item]);
+                          return (
+                            <label key={item} className="log-row" style={{ cursor: "pointer" }}>
+                              <span style={{ textDecoration: checked ? "line-through" : "none" }}>{item}</span>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => setCheckedGroceries((prev) => ({ ...prev, [item]: !prev[item] }))}
+                              />
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                </div>
+              )}
+            </main>
+
+            <aside className="spottr-sidebar surface-card panel">
+              <div className="panel-head">
+                <div>
+                  <h2 className="panel-title">Unified Score</h2>
+                  <p className="kpi-sub">Shared across Gym &amp; Meals</p>
+                </div>
+                <span className="delta-pill">{comboMultiplier}</span>
+              </div>
+
+              <div className="score-hero">
+                <strong>{unifiedScore}</strong>
+                <span className="kpi-sub">Lvl {profile.level} · {profile.streak_days}d streak</span>
+              </div>
+
+              <div className="duo-strip">
+                <div className="duo-stat">
+                  <div className="kpi-sub">Calories</div>
+                  <strong>{kcalPct}%</strong>
+                  <div className="duo-meter"><span style={{ width: `${kcalPct}%` }} /></div>
+                  <div className="kpi-sub">{summary.consumed_kcal} / {adjustedTargetKcal} kcal</div>
+                </div>
+                <div className="duo-stat">
+                  <div className="kpi-sub">Protein</div>
+                  <strong>{proteinPct}%</strong>
+                  <div className="duo-meter"><span style={{ width: `${proteinPct}%` }} /></div>
+                  <div className="kpi-sub">{summary.protein_g}g / {proteinTargetG}g</div>
+                </div>
+                <div className="duo-stat">
+                  <div className="kpi-sub">Level XP</div>
+                  <strong>{xpPct}%</strong>
+                  <div className="duo-meter"><span style={{ width: `${xpPct}%` }} /></div>
+                  <div className="kpi-sub">{profile.xp} / {profile.next_level_xp} XP</div>
+                </div>
+              </div>
+
+              <div className="subcard" style={{ marginTop: 12 }}>
+                <strong>Shield HP: {profile.shield_hp}</strong>
+                <p className="kpi-sub">
+                  Burned today: {summary.burned_kcal} kcal · Net: {summary.net_kcal} kcal
+                </p>
+              </div>
+            </aside>
+          </div>
+
+          <nav className="mobile-thumb-bar" aria-label="Quick Actions">
+            <button
+              type="button"
+              className={`btn ${activeTab === "gym" ? "btn-brand" : ""}`}
+              onClick={() => setActiveTab("gym")}
+            >
+              Gym
+            </button>
+            <button
+              type="button"
+              className={`btn ${activeTab === "meals" ? "btn-brand" : ""}`}
+              onClick={() => setActiveTab("meals")}
+            >
+              Meals
+            </button>
+            <button
+              type="button"
+              className={`btn btn-voice ${recording ? "is-recording" : ""}`}
+              disabled={loading}
+              onClick={toggleVoice}
+            >
+              {recording ? "Stop" : "Voice"}
+            </button>
+          </nav>
+        </>
       )}
     </div>
   );

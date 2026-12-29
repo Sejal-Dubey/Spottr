@@ -67,6 +67,7 @@ export interface CoachProfile {
 
 interface Props {
   stage: CoachStage;
+  activeHubTab?: "gym" | "meals";
   onStageChange: (stage: CoachStage) => void;
   onProfileChange?: (profile: CoachProfile | null) => void;
   languageCode?: string;
@@ -84,16 +85,31 @@ const DEFAULT_NUTRIENTS = [
   "Low Glycemic / Fat Loss",
 ];
 
-const INGREDIENT_CHOICES = [
+const VEG_NO_EGG_INGREDIENTS = [
   "Soya chunks",
   "Paneer (200g)",
+  "Tofu",
   "Palak",
   "Rajma",
+  "Masoor dal",
   "Sprouted moong",
   "Oats",
   "Besan",
   "Curd / Dahi",
 ];
+
+const EGG_EXTRA_INGREDIENTS = ["Eggs"];
+const NON_VEG_EXTRA_INGREDIENTS = ["Chicken breast", "Fish"];
+
+function getDietIngredientSuggestions(dietPref: string): string[] {
+  if (dietPref === "Vegetarian + Egg") {
+    return [...EGG_EXTRA_INGREDIENTS, ...VEG_NO_EGG_INGREDIENTS];
+  }
+  if (dietPref === "Non-Veg") {
+    return [...NON_VEG_EXTRA_INGREDIENTS, ...VEG_NO_EGG_INGREDIENTS];
+  }
+  return VEG_NO_EGG_INGREDIENTS;
+}
 
 const FALLBACK_REWARDS: RewardItem[] = [
   { id: "protein_bar_150", title: "₹150 Off Plant Protein Bar Box", partner: "WholeTruth / YogaBar Demo Perk", cost_xp: 200, code: "SPOTTRBAR150", tag: "Nutrition" },
@@ -104,6 +120,7 @@ const FALLBACK_REWARDS: RewardItem[] = [
 
 export const CoachHub: React.FC<Props> = ({
   stage,
+  activeHubTab = "gym",
   onStageChange,
   onProfileChange,
   languageCode = "hi-IN",
@@ -140,6 +157,7 @@ export const CoachHub: React.FC<Props> = ({
   const [selectedIngredients, setSelectedIngredients] = useState<string[]>(
     profile?.selected_ingredients?.length ? profile.selected_ingredients : ["Soya chunks", "Palak"]
   );
+  const [customIngredient, setCustomIngredient] = useState("");
 
   const [stepsInput, setStepsInput] = useState<number>(profile?.steps_today || 5400);
   const [workoutDoneInput, setWorkoutDoneInput] = useState<boolean>(Boolean(profile?.workout_done_today));
@@ -203,6 +221,11 @@ export const CoachHub: React.FC<Props> = ({
     }).catch(() => {});
   }, []);
 
+  // Keep legacy sub-tab aligned when switching between Gym and Meals in App.tsx (Tasks 2 & 3).
+  useEffect(() => {
+    setTab(activeHubTab === "gym" ? "workout" : "diet");
+  }, [activeHubTab]);
+
   const toggleChip = (list: string[], value: string, setter: (v: string[]) => void) => {
     if (list.includes(value)) {
       if (list.length > 1 || setter === setSelectedIngredients) {
@@ -211,6 +234,16 @@ export const CoachHub: React.FC<Props> = ({
     } else {
       setter([...list, value]);
     }
+  };
+
+  const addCustomIngredient = () => {
+    const trimmed = customIngredient.trim();
+    if (!trimmed) return;
+    const exists = selectedIngredients.some((item) => item.toLowerCase() === trimmed.toLowerCase());
+    if (!exists) {
+      setSelectedIngredients([...selectedIngredients, trimmed]);
+    }
+    setCustomIngredient("");
   };
 
   const signIn = async (demo = false, isNewSignup = false) => {
@@ -517,6 +550,9 @@ export const CoachHub: React.FC<Props> = ({
     }
 
     const nutrientOptions = profile.nutrient_options?.length ? profile.nutrient_options : DEFAULT_NUTRIENTS;
+    const suggestedIngredients = Array.from(
+      new Set([...getDietIngredientSuggestions(dietPref), ...selectedIngredients])
+    );
 
     return (
       <form onSubmit={generatePlan} className="surface-card panel" style={{ maxWidth: 720, margin: "16px auto" }}>
@@ -573,7 +609,7 @@ export const CoachHub: React.FC<Props> = ({
                     <button
                       key={n}
                       type="button"
-                      className={active ? "btn btn-brand" : "btn"}
+                      className={active ? "chip-btn is-selected" : "chip-btn"}
                       onClick={() => toggleChip(priorityNutrients, n, setPriorityNutrients)}
                     >
                       {n}
@@ -583,21 +619,41 @@ export const CoachHub: React.FC<Props> = ({
               </div>
             </div>
             <div>
-              <strong style={{ fontSize: 13 }}>Available Ingredients (drives dynamic grocery list)</strong>
+              <strong style={{ fontSize: 13 }}>
+                Ingredients ({dietPref}) — starter suggestions + add any custom item
+              </strong>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
-                {INGREDIENT_CHOICES.map((ing) => {
+                {suggestedIngredients.map((ing) => {
                   const active = selectedIngredients.includes(ing);
                   return (
                     <button
                       key={ing}
                       type="button"
-                      className={active ? "btn btn-brand" : "btn"}
+                      className={active ? "chip-btn is-selected" : "chip-btn"}
                       onClick={() => toggleChip(selectedIngredients, ing, setSelectedIngredients)}
                     >
                       {ing}
                     </button>
                   );
                 })}
+              </div>
+              <div className="custom-ingredient-row">
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 200 }}
+                  value={customIngredient}
+                  onChange={(e) => setCustomIngredient(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addCustomIngredient();
+                    }
+                  }}
+                  placeholder="Add custom ingredient (e.g. bhindi, avocado, quinoa)"
+                />
+                <button className="btn" type="button" onClick={addCustomIngredient}>
+                  + Add Ingredient
+                </button>
               </div>
             </div>
           </div>
@@ -671,243 +727,38 @@ export const CoachHub: React.FC<Props> = ({
     );
   }
 
-  const plan = profile?.plan || {};
-  const targetSteps = profile?.step_target || 9000;
-  const remainingSteps = Math.max(0, targetSteps - Number(stepsInput));
-  const stepPct = Math.min(100, Math.round((Number(stepsInput) / Math.max(1, targetSteps)) * 100));
-  const proteinPct = Math.min(100, Math.round((proteinLoggedG / Math.max(1, profile?.protein_target_g || 90)) * 100));
-  const rewardCatalog = profile?.reward_catalog?.length ? profile.reward_catalog : FALLBACK_REWARDS;
-  const redeemedIds = new Set((profile?.redeemed_rewards || []).map((r) => r.id));
+  // Tasks 2 & 3: App.tsx renders the 2-tab Gym/Meals bento hub directly.
+  if (stage === "hub") {
+    void mealsCount;
+    void proteinLoggedG;
+    void consumedKcalToday;
+    void stepsInput;
+    void setStepsInput;
+    void workoutDoneInput;
+    void setWorkoutDoneInput;
+    void tab;
+    void checkedGroceries;
+    void setCheckedGroceries;
+    void exerciseName;
+    void setExerciseName;
+    void durationMin;
+    void setDurationMin;
+    void caloriesBurned;
+    void setCaloriesBurned;
+    void unplannedMealName;
+    void setUnplannedMealName;
+    void unplannedKcal;
+    void setUnplannedKcal;
+    void nudge;
+    void error;
+    void submitCheckin;
+    void submitWorkoutLog;
+    void submitUnplannedMeal;
+    void redeemReward;
+    void triggerVoiceNudge;
+    void FALLBACK_REWARDS;
+    return null;
+  }
 
-  const nextActionText = !profile
-    ? "Sign in from the profile icon to unlock streak check-ins."
-    : remainingSteps > 0
-      ? `Focus today: ${remainingSteps.toLocaleString()} steps left for +40 XP.`
-      : "Step goal crushed. Log your workout or claim a reward.";
-
-  const dailyQuests = [
-    { label: `Steps (${Number(stepsInput).toLocaleString()} / ${targetSteps.toLocaleString()})`, xp: "+40 XP", done: remainingSteps === 0 },
-    { label: `Workout logged (${profile?.burned_kcal_today ?? 0} kcal burned)`, xp: "+70 XP", done: Boolean(profile?.workout_done_today || workoutDoneInput) },
-    { label: `Protein (${proteinLoggedG}g / ${profile?.protein_target_g || 90}g)`, xp: "+30 XP", done: proteinLoggedG >= (profile?.protein_target_g || 90) },
-    { label: `Meals logged (${mealsCount})`, xp: "+15 XP", done: mealsCount > 0 },
-  ];
-
-  return (
-    <div className="hub-layout" style={{ marginBottom: 18 }}>
-      <section className="surface-card panel">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <div>
-            <span className="brand-pill">Today&apos;s Focus</span>
-            <h2 className="panel-title" style={{ marginTop: 6 }}>{nextActionText}</h2>
-          </div>
-          <button className="btn btn-brand" type="button" disabled={busy || !profile} onClick={triggerVoiceNudge}>
-            Voice Nudge
-          </button>
-        </div>
-
-        <div className="duo-strip">
-          <div className="duo-stat">
-            <div style={{ fontSize: 12, color: "var(--muted)" }}>Steps</div>
-            <strong>{stepPct}%</strong>
-            <div className="duo-meter"><span style={{ width: `${stepPct}%` }} /></div>
-          </div>
-          <div className="duo-stat">
-            <div style={{ fontSize: 12, color: "var(--muted)" }}>Protein</div>
-            <strong>{proteinPct}%</strong>
-            <div className="duo-meter"><span style={{ width: `${proteinPct}%` }} /></div>
-          </div>
-          <div className="duo-stat">
-            <div style={{ fontSize: 12, color: "var(--muted)" }}>Burned Today</div>
-            <strong>{profile?.burned_kcal_today ?? 0} kcal</strong>
-            <div className="duo-meter"><span style={{ width: `${Math.min(100, Math.round(((profile?.burned_kcal_today ?? 0) / 350) * 100))}%` }} /></div>
-          </div>
-        </div>
-
-        {profile && (
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 14 }}>
-            <input className="input" type="number" style={{ maxWidth: 160 }} value={stepsInput} onChange={(e) => setStepsInput(Number(e.target.value))} />
-            <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600 }}>
-              <input type="checkbox" checked={workoutDoneInput} onChange={(e) => setWorkoutDoneInput(e.target.checked)} />
-              Gym done
-            </label>
-            <button className="btn btn-brand" type="button" disabled={busy} onClick={submitCheckin}>Check In (+XP)</button>
-          </div>
-        )}
-
-        {nudge && <p className="kpi-sub" style={{ marginTop: 8 }}>{nudge}</p>}
-        {error && <div className="alert-box" style={{ marginTop: 8 }}>{error}</div>}
-
-        <div className="seg-tabs">
-          {(["quests", "workout", "diet", "groceries", "rewards"] as const).map((t) => (
-            <button key={t} type="button" className={tab === t ? "btn btn-brand" : "btn"} onClick={() => setTab(t)}>
-              {t === "quests" ? "Quests" : t === "workout" ? "Workout Log" : t === "diet" ? "Diet" : t === "groceries" ? "Groceries" : "Rewards"}
-            </button>
-          ))}
-        </div>
-
-        {tab === "quests" && (
-          <div style={{ display: "grid", gap: 12 }}>
-            <div className="duo-strip">
-              {dailyQuests.map((q) => (
-                <div key={q.label} className="subcard">
-                  <div style={{ fontSize: 11, fontWeight: 800, color: q.done ? "var(--brand)" : "var(--muted)" }}>
-                    {q.done ? "DONE" : "NEXT"} · {q.xp}
-                  </div>
-                  <div style={{ marginTop: 4, fontSize: 13, fontWeight: 600 }}>{q.label}</div>
-                </div>
-              ))}
-            </div>
-
-            {profile && (
-              <form onSubmit={submitUnplannedMeal} className="subcard">
-                <strong>Unplanned Meal Monitor → Auto-Adjust Today&apos;s Workout</strong>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
-                  <input
-                    className="input"
-                    style={{ flex: 1, minWidth: 180 }}
-                    value={unplannedMealName}
-                    onChange={(e) => setUnplannedMealName(e.target.value)}
-                    placeholder="e.g. 2 Samosas + Chai"
-                  />
-                  <input
-                    className="input"
-                    type="number"
-                    style={{ maxWidth: 120 }}
-                    value={unplannedKcal}
-                    onChange={(e) => setUnplannedKcal(Number(e.target.value))}
-                  />
-                  <button className="btn" type="submit" disabled={busy}>Adjust Workout</button>
-                </div>
-              </form>
-            )}
-          </div>
-        )}
-
-        {tab === "workout" && (
-          <div style={{ display: "grid", gap: 12 }}>
-            {profile && (
-              <form onSubmit={submitWorkoutLog} className="subcard">
-                <strong>Log Completed Workout (+XP &amp; Streak)</strong>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
-                  <input className="input" style={{ flex: 1, minWidth: 180 }} value={exerciseName} onChange={(e) => setExerciseName(e.target.value)} />
-                  <input className="input" type="number" style={{ maxWidth: 96 }} value={durationMin} onChange={(e) => setDurationMin(Number(e.target.value))} title="Minutes" />
-                  <input className="input" type="number" style={{ maxWidth: 110 }} value={caloriesBurned} onChange={(e) => setCaloriesBurned(Number(e.target.value))} title="Kcal burned" />
-                  <button className="btn btn-brand" type="submit" disabled={busy}>Log Workout</button>
-                </div>
-              </form>
-            )}
-
-            <div className="duo-strip">
-              {(plan.workout_split || []).map((d) => (
-                <div key={d.day} className="subcard">
-                  <strong>{d.day} — {d.focus}</strong>
-                  <ul style={{ margin: "6px 0 0 16px", fontSize: 13 }}>
-                    {d.exercises.map((ex) => <li key={ex}>{ex}</li>)}
-                  </ul>
-                </div>
-              ))}
-            </div>
-
-            {(profile?.workout_logs || []).length > 0 && (
-              <div className="subcard">
-                <strong>Recent Workout Logs</strong>
-                <ul style={{ margin: "6px 0 0 16px", fontSize: 13 }}>
-                  {(profile?.workout_logs || []).slice(0, 5).map((w) => (
-                    <li key={w.id}>{w.date}: {w.exercise} ({w.duration_min}m, -{w.calories_burned} kcal, +{w.xp_earned} XP)</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-        )}
-
-        {tab === "diet" && (
-          <div className="duo-strip">
-            {Object.entries(plan.diet_blueprint || {}).map(([slot, desc]) => (
-              <div key={slot} className="subcard">
-                <strong style={{ textTransform: "capitalize" }}>{slot}</strong>
-                <p className="kpi-sub">{desc}</p>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {tab === "groceries" && (
-          <div className="duo-strip">
-            {Object.entries(plan.grocery_list || {}).map(([cat, items]) => (
-              <div key={cat} className="subcard">
-                <strong>{cat}</strong>
-                <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 6 }}>
-                  {(items || []).map((item) => {
-                    const key = `${cat}:${item}`;
-                    return (
-                      <label key={key} style={{ display: "flex", gap: 6, fontSize: 13, cursor: "pointer" }}>
-                        <input
-                          type="checkbox"
-                          checked={!!checkedGroceries[key]}
-                          onChange={() => setCheckedGroceries((prev) => ({ ...prev, [key]: !prev[key] }))}
-                        />
-                        <span style={{ textDecoration: checkedGroceries[key] ? "line-through" : "none" }}>{item}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {tab === "rewards" && (
-          <div className="duo-strip">
-            {rewardCatalog.map((reward) => {
-              const unlocked = redeemedIds.has(reward.id);
-              const canAfford = (profile?.xp ?? 0) >= reward.cost_xp;
-              return (
-                <div key={reward.id} className="subcard">
-                  <div style={{ fontSize: 11, fontWeight: 800, color: "var(--brand)" }}>
-                    {reward.tag} · {reward.cost_xp} XP
-                  </div>
-                  <strong style={{ display: "block", marginTop: 4 }}>{reward.title}</strong>
-                  <div className="kpi-sub">{reward.partner}</div>
-                  {unlocked ? (
-                    <div style={{ marginTop: 8, fontSize: 12 }}>Unlocked: <code>{reward.code}</code></div>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn btn-brand"
-                      style={{ marginTop: 8 }}
-                      disabled={busy || !profile || !canAfford}
-                      onClick={() => redeemReward(reward.id)}
-                    >
-                      {canAfford ? "Redeem Voucher" : `Need ${reward.cost_xp} XP`}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      <aside className="surface-card panel">
-        <span className="brand-pill">Goal Sidebar</span>
-        <h3 className="panel-title" style={{ marginTop: 8 }}>@{profile?.username || "guest"}</h3>
-        <p className="kpi-sub">{profile?.streak_days ?? 0}d streak · {profile?.xp ?? 0} XP</p>
-        <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
-          <div className="subcard">
-            <strong>Nutrients</strong>
-            <div className="kpi-sub">{(profile?.priority_nutrients || ["High Protein"]).join(", ")}</div>
-          </div>
-          <div className="subcard">
-            <strong>Target</strong>
-            <div className="kpi-sub">{profile?.target_delta || "Set in wizard"}</div>
-          </div>
-        </div>
-        <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-          <button className="btn" type="button" style={{ flex: 1 }} onClick={() => { setWizardStep(1); onStageChange("wizard"); }}>Update Goals</button>
-          <button className="btn" type="button" onClick={() => onStageChange("profile")}>Details</button>
-        </div>
-      </aside>
-    </div>
-  );
+  return null;
 };

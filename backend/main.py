@@ -172,7 +172,7 @@ def analyze_plate_with_gemini(image_bytes: bytes, mime_type: str, language: str,
         return None
 
     model = os.getenv("SPOTTR_VISION_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model}:generateContent?key={api_key}"
 
     prompt = (
         "Identify the visible food items in this plate or bowl photo and estimate nutrition. "
@@ -454,11 +454,15 @@ def get_dashboard():
 
 @app.post("/api/log-meal")
 def log_meal(req: MealRequest):
+    meal_text = (req.meal_text or "").strip()
+    if not meal_text:
+        raise HTTPException(status_code=422, detail="meal_text must not be empty.")
+
     conn = get_db()
     profile = dict(conn.execute("SELECT * FROM user_profile WHERE id = 1").fetchone())
     conn.close()
 
-    parsed = parse_meal_with_sarvam(req.meal_text, req.language, profile["dietary_pref"])
+    parsed = parse_meal_with_sarvam(meal_text, req.language, profile["dietary_pref"])
 
     conn = get_db()
     conn.execute(
@@ -606,13 +610,23 @@ async def scan_meal(
 
 @app.post("/api/complete-quest")
 def complete_quest(req: CompleteQuestRequest):
+    exercise = (req.exercise or "").strip()
+    if not exercise:
+        raise HTTPException(status_code=422, detail="exercise must not be empty.")
+    if req.minutes <= 0:
+        raise HTTPException(status_code=422, detail="minutes must be greater than 0.")
+    if req.burned_kcal < 0:
+        raise HTTPException(status_code=422, detail="burned_kcal must be non-negative.")
+    if req.xp_reward < 0:
+        raise HTTPException(status_code=422, detail="xp_reward must be non-negative.")
+
     conn = get_db()
     conn.execute(
         """
         INSERT INTO burn_logs (log_date, exercise, minutes, burned_kcal, xp_earned)
         VALUES (?, ?, ?, ?, ?)
         """,
-        (date.today().isoformat(), req.exercise, req.minutes, req.burned_kcal, req.xp_reward),
+        (date.today().isoformat(), exercise, req.minutes, req.burned_kcal, req.xp_reward),
     )
     conn.execute("UPDATE user_profile SET xp = xp + ? WHERE id = 1", (req.xp_reward,))
     conn.commit()
